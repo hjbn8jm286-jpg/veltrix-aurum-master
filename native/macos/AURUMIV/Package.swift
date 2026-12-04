@@ -9,8 +9,13 @@ let package = Package(
         .executable(name: "AURUMIV", targets: ["AURUMIV"]),
     ],
     targets: [
+        .binaryTarget(
+            name: "AurumCoreFFI",
+            path: "../../xcframework/AurumCoreFFI.xcframework"
+        ),
         .target(
             name: "AURUMCore",
+            dependencies: ["AurumCoreFFI"],
             path: "Sources/AURUMCore"
         ),
         .executableTarget(

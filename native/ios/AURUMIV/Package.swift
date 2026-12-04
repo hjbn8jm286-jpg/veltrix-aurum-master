@@ -8,6 +8,19 @@ let package = Package(
         .library(name: "AURUMIV", targets: ["AURUMIV"]),
     ],
     targets: [
-        .target(name: "AURUMIV", path: "Sources/AURUMIV"),
+        .binaryTarget(
+            name: "AurumCoreFFI",
+            path: "../../xcframework/AurumCoreFFI.xcframework"
+        ),
+        .target(
+            name: "AURUMIV",
+            dependencies: ["AurumCoreFFI"],
+            path: "Sources/AURUMIV"
+        ),
+        .testTarget(
+            name: "AURUMIVTests",
+            dependencies: ["AURUMIV"],
+            path: "Tests/AURUMIVTests"
+        ),
     ]
 )

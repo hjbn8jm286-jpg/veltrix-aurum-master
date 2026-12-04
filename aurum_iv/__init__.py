@@ -6,8 +6,8 @@ from __future__ import annotations
 
 APP_ID = "aurum-iv"
 APP_NAME = "AURUM IV"
-VERSION = "0.6.0-nativitas"
-CODE_NAME = "NATIVITAS"
+VERSION = "0.7.0-unificatio"
+CODE_NAME = "UNIFICATIO"
 PROTOCOL_VERSION = "aurum-iv/1"  # legacy ratchet (migration / explicit allow_legacy only)
 PROTOCOL_VERSION_OLM = "aurum-iv/2"  # default: vodozemac Olm session envelopes
 RUNTIME_KIND = "host-bridge"
@@ -20,8 +20,9 @@ SECURITY_POSTURE = {
     "runtime": RUNTIME_KIND,
     "release": VERSION,
     "code_name": CODE_NAME,
-    "macos_client_architecture": "native-swiftui-appkit-pdfkit-avfoundation-zero-webview-stdio-ipc",
-    "ios_client_architecture": "native-swiftui-uikit-zero-webview",
+    "macos_client_architecture": "native-swiftui-appkit-pdfkit-avfoundation-rust-xcframework-zero-webview",
+    "ios_client_architecture": "native-swiftui-uikit-rust-xcframework-zero-webview",
+    "vos_native_status": "native-cli",
     "webview_in_macos_core_ui": False,
     "localhost_http_ui_required": False,
     "lineage": [
@@ -30,7 +31,8 @@ SECURITY_POSTURE = {
         "0.3.0-aeternum (d4fa914 -> aef9599)",
         "0.4.0-confluence",
         "0.5.0-master (b8ffd37)",
-        "0.6.0-nativitas",
+        "0.6.0-nativitas (b3513ac)",
+        "0.7.0-unificatio",
     ],
     "hardware_hsm": False,
     "independent_audit": "not_performed",
@@ -60,7 +62,13 @@ SECURITY_POSTURE = {
         "four_tab_ui_refactor": True,
         "macos_native_zero_webview": True,
         "liber_memoriae_one_year_gate": True,
+        "rust_unified_core_xcframework": True,
+        "ios_real_rust_core_simulator": True,
+        "vlens_media_codec_extracted": True,
+        "rtc_sframe_e2ee_verified": False,
         "shell_deep_integration": False,
+        "native_el0_cli": True,
+        "native_el0_gui": False,
         "native_el0": False,
     },
 }

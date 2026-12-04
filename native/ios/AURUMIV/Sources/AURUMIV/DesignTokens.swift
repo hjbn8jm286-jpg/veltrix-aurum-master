@@ -9,15 +9,15 @@ enum AurumTheme {
 }
 
 /// Strict 4-tab primary navigation (Chapter 4.2: Chat · Letters · Memory · Me).
-enum AurumTab: String, CaseIterable, Identifiable {
+public enum AurumTab: String, CaseIterable, Identifiable {
     case chat = "Chat"
     case letters = "Letters"
     case memory = "Memory"
     case me = "Me"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var zhTitle: String {
+    public var zhTitle: String {
         switch self {
         case .chat: return "聊天"
         case .letters: return "书信"

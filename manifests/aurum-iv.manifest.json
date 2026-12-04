@@ -6,14 +6,15 @@
   "tagline_en": "Among billions, one connection.",
   "tagline_zh": "亿万人海，唯一连接。",
   "ecosystem": "romantica",
-  "phase": "Nativitas-0.6",
-  "version": "0.6.0-nativitas",
+  "phase": "Unificatio-0.7+Symbiosis",
+  "version": "0.7.0-unificatio",
   "runtime": "host-bridge",
-  "runtime_honesty_note": "True 100% native macOS SwiftUI/AppKit client communicating over stdin/stdout JSON-RPC 2.0 with bundled aurum_iv + Rust vodozemac core (0 WebKit / 0 localhost HTTP UI). Still host-bridge on Apple hosts; veltrix-native requires VOS EL0 Scenario G.",
+  "runtime_honesty_note": "macOS & iOS bind directly to Rust AurumCoreFFI.xcframework (vodozemac 0.12 Olm + AES-256-GCM, 0 WebKit); macOS keeps transitional Python stdio JSON-RPC path for full feature parity until all modules migrate. VOS Native EL0 runs real ARM64 ELF64 /bin/svc_aurum + /bin/u_aurum at native-cli maturity (NOT native-live; VOS GUI & no_std Olm port remain open).",
   "status": "linked",
-  "status_note": "Romantica vocabulary live|linked|planned. linked = Confluence C1/C2 + Master Productization + NATIVITAS 0.6 true native macOS reconstruction (zero WebView/WebKit, zero localhost HTTP UI) landed; VOS Shell deep window lifecycle and Native EL0 still tracked honestly.",
-  "release_stage": "nativitas-native-reconstruction",
-  "summary": "AURUM IV NATIVITAS 0.6.0: True native macOS SwiftUI + AppKit + PDFKit + AVFoundation 4-tab client (Chat/Letters/Memory+LIBER MEMORIAE/Me) over zero-socket stdin/stdout JSON-RPC 2.0 IPC to Rust vodozemac 0.12 Olm & private business core. Internal experimental — not production-cleared.",
+  "vos_native_maturity": "native-cli",
+  "status_note": "Romantica vocabulary live|linked|planned. AURUM IV macOS/iOS direct Rust XCFramework + V-Lens H.264/DSP extraction + VOS Native EL0 ARM64 /bin/svc_aurum verified on dual QEMU nodes (30/30 checks); production_clearance remains false.",
+  "release_stage": "unificatio-0.7.0-and-symbiosis-native-cli",
+  "summary": "AURUM IV UNIFICATIO 0.7.0 & SYMBIOSIS: Unified Rust business/crypto core (3-platform AurumCoreFFI.xcframework for macOS/iOS/iOS-Sim with vodozemac 0.12 Olm), real iOS Simulator business closure, V-Lens VideoToolbox H.264 + DSP extraction, and real VOS Native ARM64 EL0 service/CLI with cross-QEMU HPKE+Ed25519 messaging, V-Mail Private, kernel-enforced /data/aurum ACL, and VirtIO-Blk persistence. Internal experimental — production_clearance=false.",
   "permissions": [
     "vault.use",
     "drive.read",
@@ -61,9 +62,9 @@
     "production_clearance": false
   },
   "platforms": {
-    "macos_app": "native/macos (SwiftUI + AppKit + PDFKit + AVFoundation standalone .app, zero WebKit, unsigned local build)",
-    "ios_app": "native/ios (SwiftUI + CallKit + AVFoundation + LocalAuthentication, zero WebKit, core FFI pending UniFFI/XCFramework)",
-    "vos": "confluence-c1-linked"
+    "macos_app": "native/macos (SwiftUI + AppKit + PDFKit + AVFoundation + Rust AurumCoreFFI.xcframework + V-Lens H.264/DSP, zero WebKit; transitional Python IPC retained for parity)",
+    "ios_app": "native/ios (SwiftUI + CallKit + AVFoundation + LocalAuthentication + Rust AurumCoreFFI.xcframework real business core verified on iOS Simulator ARM64, zero WebKit)",
+    "vos": "native-cli (Veltrix-Native symbiosis-vos-native: ARM64 EL0 /bin/svc_aurum + /bin/u_aurum + /boot/apps/aurum.json, kernel-verified /data/aurum ACL, cross-QEMU HPKE+Ed25519)"
   },
   "icon": "M7.5 12l1.8-2.6L12 8.2l-2.7-1.2L7.5 4.4 5.7 7 3 8.2l2.7 1.2L7.5 12zm9 7.6l1.4-2 2.1-.9-2.1-.9-1.4-2-1.4 2-2.1.9 2.1.9 1.4 2zM6 17.5C9.5 14.2 14.5 10.8 18 6.5"
 }

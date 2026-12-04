@@ -48,6 +48,8 @@ rsync -a \
   --exclude 'native/macos' \
   --exclude 'native/ios' \
   --exclude 'native/crypto-core/target' \
+  --exclude 'native/aurum-core' \
+  --exclude 'native/xcframework' \
   --exclude '__pycache__' \
   --exclude '*.pyc' \
   "$ROOT/" "$RES/AURUM-IV/"
@@ -61,7 +63,7 @@ elif [[ -x "$ROOT/native/crypto-core/target/release/aurum-crypto-core" ]]; then
   cp "$ROOT/native/crypto-core/target/release/aurum-crypto-core" "$RES/AURUM-IV/native/bin/"
 fi
 
-echo "[4/4] Writing Info.plist (0.6.0-nativitas) with native macOS permissions..."
+echo "[4/4] Writing Info.plist (0.7.0-unificatio) with native macOS permissions..."
 cat > "$OUT/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -69,9 +71,9 @@ cat > "$OUT/Contents/Info.plist" <<EOF
 <dict>
   <key>CFBundleName</key><string>AURUM IV</string>
   <key>CFBundleDisplayName</key><string>AURUM IV</string>
-  <key>CFBundleIdentifier</key><string>com.veltrix.aurum-iv.nativitas</string>
-  <key>CFBundleVersion</key><string>0.6.0</string>
-  <key>CFBundleShortVersionString</key><string>0.6.0</string>
+  <key>CFBundleIdentifier</key><string>com.veltrix.aurum-iv.unificatio</string>
+  <key>CFBundleVersion</key><string>0.7.0</string>
+  <key>CFBundleShortVersionString</key><string>0.7.0</string>
   <key>CFBundleExecutable</key><string>AURUM IV</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>

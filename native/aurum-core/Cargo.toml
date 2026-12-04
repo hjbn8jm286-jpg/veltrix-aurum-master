@@ -1,0 +1,21 @@
+[package]
+name = "aurum_core"
+version = "0.7.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "AURUM IV UNIFICATIO 0.7.0 — Portable Unified Rust Business & vodozemac 0.12 Olm Cryptographic Core with C/Swift FFI"
+
+[lib]
+name = "aurum_core"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+aes-gcm = "0.10.3"
+anyhow = "1"
+base64 = "0.22.1"
+getrandom = "0.2.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10.9"
+vodozemac = "0.12.0"
+zeroize = { version = "1.9.2", features = ["derive"] }

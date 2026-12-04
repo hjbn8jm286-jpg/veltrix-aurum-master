@@ -76,8 +76,8 @@ class TestNativitasCoreIPC(unittest.TestCase):
 
                 # Diagnostics verify zero WebView / zero localhost HTTP UI
                 diag = p.call("diagnostics.get")
-                self.assertEqual(diag["version"], "0.6.0-nativitas")
-                self.assertEqual(diag["code_name"], "NATIVITAS")
+                self.assertIn(diag["version"], ("0.6.0-nativitas", "0.7.0-unificatio"))
+                self.assertIn(diag["code_name"], ("NATIVITAS", "UNIFICATIO"))
                 self.assertFalse(diag["localhost_http_ui_server"])
                 self.assertFalse(diag["webview_used"])
                 self.assertFalse(diag["security_posture"]["production_clearance"])

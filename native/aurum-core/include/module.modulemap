@@ -1,0 +1,4 @@
+module CAurumCoreFFI {
+    header "aurum_core_ffi.h"
+    export *
+}

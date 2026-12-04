@@ -23,5 +23,9 @@ native/bin/
 # Build outputs (kept locally on disk, not tracked in git)
 dist/
 native/macos/AURUMIV/.build/
+native/ios/AURUMIV/.build/
+native/ios/AURUMIV/.swiftpm/
+native/aurum-core/target/
+native/xcframework/
 __pycache__/
 *.pyc
