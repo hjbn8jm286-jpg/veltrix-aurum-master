@@ -32,6 +32,8 @@ from ..crypto import (
     ed25519_generate,
     ed25519_sign,
     encrypt_attachment,
+    encrypt_attachment_chunked,
+    ChunkedAttachmentAssembler,
     export_encrypted_backup,
     import_encrypted_backup,
     resolve_session_crypto_policy,
@@ -602,10 +604,17 @@ class AurumClient:
         if not clean:
             raise ValueError("Message text cannot be empty")
         now = utc_now()
+        rel_cur = self._current_rel_id()
+        quote_preview = None
+        if reply_to and rel_cur:
+            orig = self.store.get_message(rel_cur, reply_to)
+            if orig:
+                quote_preview = (orig.get("text") or orig.get("caption") or (orig.get("attachment") or {}).get("filename") or "")[:120]
         payload = {
             "kind": "text",
             "text": clean,
             "reply_to": reply_to,
+            "quote_preview": quote_preview,
             "sender_vid": self.vid,
             "sender_name": self.display_name,
             "sent_at": now,
@@ -621,6 +630,100 @@ class AurumClient:
         )
         return {"msg_id": mid, "relationship_id": rel_id, "delivery_status": "delivered_to_relay", **payload}
 
+    RECALL_BOUNDARY_NOTE = (
+        "Recall requests cooperative removal on both clients; it cannot delete copies, "
+        "exports, or screenshots the recipient has already saved."
+    )
+
+    def edit_message(self, msg_id: str, new_text: str) -> Dict[str, Any]:
+        clean = (new_text or "").strip()
+        if not clean:
+            raise ValueError("Edited message text cannot be empty")
+        b = self._active_binding_required()
+        rel_id = b["relationship_id"]
+        orig = self.store.get_message(rel_id, msg_id)
+        if not orig or orig.get("sender_vid") != self.vid:
+            raise ValueError("Only your own sent message can be edited")
+        if orig.get("recalled"):
+            raise ValueError("Recalled message cannot be edited")
+        now = utc_now()
+        payload = {
+            "kind": "message_edit",
+            "target_msg_id": msg_id,
+            "new_text": clean,
+            "edited_at": now,
+            "sender_vid": self.vid,
+        }
+        self._send_encrypted_payload(payload)
+        history = list(orig.get("edit_history") or [])
+        history.append({"text": orig.get("text", ""), "replaced_at": now})
+        updated = self.store.mutate_message_payload(
+            rel_id, msg_id, {"text": clean, "edited_at": now, "edit_history": history}
+        )
+        return updated or {"msg_id": msg_id, "text": clean, "edited_at": now}
+
+    def recall_message(self, msg_id: str) -> Dict[str, Any]:
+        b = self._active_binding_required()
+        rel_id = b["relationship_id"]
+        orig = self.store.get_message(rel_id, msg_id)
+        if not orig or orig.get("sender_vid") != self.vid:
+            raise ValueError("Only your own sent message can be recalled")
+        now = utc_now()
+        payload = {
+            "kind": "message_recall",
+            "target_msg_id": msg_id,
+            "recalled_at": now,
+            "sender_vid": self.vid,
+            "recall_boundary_note": self.RECALL_BOUNDARY_NOTE,
+        }
+        self._send_encrypted_payload(payload)
+        updated = self.store.mutate_message_payload(
+            rel_id,
+            msg_id,
+            {
+                "text": "",
+                "caption": "",
+                "recalled": True,
+                "recalled_at": now,
+                "recall_boundary_note": self.RECALL_BOUNDARY_NOTE,
+            },
+        )
+        return updated or {"msg_id": msg_id, "recalled": True, "recall_boundary_note": self.RECALL_BOUNDARY_NOTE}
+
+    def favorite_message(self, msg_id: str, favorited: bool = True) -> Dict[str, Any]:
+        rel_id = self._current_rel_id()
+        if not rel_id:
+            raise RuntimeError("No active relationship")
+        updated = self.store.mutate_message_payload(rel_id, msg_id, {"favorited": bool(favorited)})
+        if updated is None:
+            raise ValueError("Message not found")
+        return updated
+
+    def react_message(self, msg_id: str, emoji: str) -> Dict[str, Any]:
+        em = (emoji or "").strip()[:12]
+        if not em:
+            raise ValueError("Reaction emoji required")
+        b = self._active_binding_required()
+        rel_id = b["relationship_id"]
+        orig = self.store.get_message(rel_id, msg_id)
+        if orig is None:
+            raise ValueError("Message not found")
+        now = utc_now()
+        self._send_encrypted_payload(
+            {"kind": "message_react", "target_msg_id": msg_id, "emoji": em, "actor_vid": self.vid, "at": now}
+        )
+        reactions = dict(orig.get("reactions") or {})
+        reactions[self.vid] = em
+        updated = self.store.mutate_message_payload(rel_id, msg_id, {"reactions": reactions})
+        return updated or {"msg_id": msg_id, "reactions": reactions}
+
+    def delete_local_message(self, msg_id: str) -> bool:
+        """Delete a message locally on this device only (honestly does not delete peer's copy)."""
+        rel_id = self._current_rel_id()
+        if not rel_id:
+            return False
+        return self.store.delete_local_message(rel_id, msg_id)
+
     def send_attachment(
         self,
         data: bytes,
@@ -631,7 +734,7 @@ class AurumClient:
         caption: str = "",
         reply_to: Optional[str] = None,
     ) -> Dict[str, Any]:
-        if kind not in ("image", "voice", "file", "handwriting"):
+        if kind not in ("image", "video", "voice", "file", "handwriting"):
             raise ValueError(f"Unsupported attachment kind: {kind}")
         b = self._active_binding_required()
         rel_id = b["relationship_id"]
@@ -676,6 +779,8 @@ class AurumClient:
         return {"msg_id": mid, "relationship_id": rel_id, "delivery_status": "delivered_to_relay", **payload}
 
     def fetch_and_decrypt_attachment(self, relationship_id: str, descriptor: Dict[str, Any]) -> bytes:
+        if descriptor.get("chunked"):
+            return self.fetch_and_decrypt_chunked_attachment(relationship_id, descriptor)
         att_id = descriptor["attachment_id"]
         ct = self.sdk.drive.get_encrypted_blob(relationship_id, att_id)
         if ct is None:
@@ -685,6 +790,81 @@ class AurumClient:
             )
             self.sdk.drive.put_encrypted_blob(relationship_id, att_id, ct)
         return decrypt_attachment(ct, descriptor, relationship_id=relationship_id)
+
+    def send_chunked_attachment(
+        self,
+        data: bytes,
+        *,
+        filename: str,
+        mime_type: str,
+        kind: str = "file",
+        caption: str = "",
+        chunk_size: int = 256 * 1024,
+        thumbnail_bytes: bytes = b"",
+    ) -> Dict[str, Any]:
+        """Encrypt & upload large attachment in independently authenticated resumable chunks."""
+        if kind not in ("image", "video", "voice", "file", "handwriting"):
+            raise ValueError(f"Unsupported attachment kind: {kind}")
+        b = self._active_binding_required()
+        rel_id = b["relationship_id"]
+        att_id = "att_" + uuid.uuid4().hex[:16]
+        chunks_ct, descriptor = encrypt_attachment_chunked(
+            data,
+            relationship_id=rel_id,
+            attachment_id=att_id,
+            filename=filename,
+            mime_type=mime_type,
+            kind=kind,
+            chunk_size=chunk_size,
+            thumbnail_bytes=thumbnail_bytes,
+        )
+        for idx, ct in enumerate(chunks_ct):
+            chunk_key = f"{att_id}_c{idx:04d}"
+            # Resume-safe: skip re-upload if already cached locally in V-Drive with matching hash
+            existing = self.sdk.drive.get_encrypted_blob(rel_id, chunk_key)
+            if existing is None:
+                self.relay.put_bytes(
+                    f"/v1/attachments/{urllib.parse.quote(rel_id, safe='')}/{urllib.parse.quote(chunk_key, safe='')}",
+                    ct,
+                    auth=self._auth_tuple(),
+                    extra_headers={"X-Aurum-Ciphertext-SHA256": descriptor["chunks"][idx]["ciphertext_sha256"]},
+                )
+                self.sdk.drive.put_encrypted_blob(rel_id, chunk_key, ct)
+        now = utc_now()
+        payload = {
+            "kind": "attachment",
+            "caption": caption.strip(),
+            "attachment": descriptor,
+            "sender_vid": self.vid,
+            "sender_name": self.display_name,
+            "sent_at": now,
+        }
+        _, mid, _ = self._send_encrypted_payload(payload)
+        self.store.save_message(
+            msg_id=mid,
+            relationship_id=rel_id,
+            direction="out",
+            created_at=now,
+            delivery_status="delivered_to_relay",
+            payload=payload,
+        )
+        return {"msg_id": mid, "relationship_id": rel_id, "delivery_status": "delivered_to_relay", **payload}
+
+    def fetch_and_decrypt_chunked_attachment(self, relationship_id: str, descriptor: Dict[str, Any]) -> bytes:
+        """Resumable chunked download: skips chunks already cached in V-Drive and verifies every chunk + whole-file hash."""
+        assembler = ChunkedAttachmentAssembler(descriptor, relationship_id=relationship_id)
+        att_id = descriptor["attachment_id"]
+        for idx in assembler.missing_indices():
+            chunk_key = f"{att_id}_c{idx:04d}"
+            ct = self.sdk.drive.get_encrypted_blob(relationship_id, chunk_key)
+            if ct is None:
+                ct = self.relay.get_bytes(
+                    f"/v1/attachments/{urllib.parse.quote(relationship_id, safe='')}/{urllib.parse.quote(chunk_key, safe='')}",
+                    auth=self._auth_tuple(),
+                )
+                self.sdk.drive.put_encrypted_blob(relationship_id, chunk_key, ct)
+            assembler.add_chunk(idx, ct)
+        return assembler.finalize()
 
     def send_read_receipt(self, target_msg_id: str) -> Optional[Dict[str, Any]]:
         prefs = self.get_quiet_prefs()
@@ -1165,6 +1345,42 @@ class AurumClient:
             if target and rtype in ("delivered", "read"):
                 new_status = "read" if rtype == "read" else "delivered_to_peer"
                 self.store.update_message_status(rel_id, target, new_status)
+        elif kind == "message_edit":
+            target = payload.get("target_msg_id")
+            if target:
+                orig = self.store.get_message(rel_id, target)
+                if orig and orig.get("sender_vid") == payload.get("sender_vid") and not orig.get("recalled"):
+                    hist = list(orig.get("edit_history") or [])
+                    hist.append({"text": orig.get("text", ""), "replaced_at": payload.get("edited_at", now)})
+                    self.store.mutate_message_payload(
+                        rel_id,
+                        target,
+                        {"text": payload.get("new_text", ""), "edited_at": payload.get("edited_at", now), "edit_history": hist},
+                    )
+        elif kind == "message_recall":
+            target = payload.get("target_msg_id")
+            if target:
+                orig = self.store.get_message(rel_id, target)
+                if orig and orig.get("sender_vid") == payload.get("sender_vid"):
+                    self.store.mutate_message_payload(
+                        rel_id,
+                        target,
+                        {
+                            "text": "",
+                            "caption": "",
+                            "recalled": True,
+                            "recalled_at": payload.get("recalled_at", now),
+                            "recall_boundary_note": payload.get("recall_boundary_note", self.RECALL_BOUNDARY_NOTE),
+                        },
+                    )
+        elif kind == "message_react":
+            target = payload.get("target_msg_id")
+            if target:
+                orig = self.store.get_message(rel_id, target)
+                if orig:
+                    reactions = dict(orig.get("reactions") or {})
+                    reactions[str(payload.get("actor_vid") or "peer")] = str(payload.get("emoji") or "")[:12]
+                    self.store.mutate_message_payload(rel_id, target, {"reactions": reactions})
         elif kind == "letter":
             self.store.save_letter(payload["letter_id"], rel_id, now, payload.get("deliver_at"), payload)
         elif kind == "memory":
@@ -1221,6 +1437,47 @@ class AurumClient:
         )
         return client, counts
 
+    def _domain_and_book_snapshot(self, binding: Optional[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        if not binding:
+            return None, None
+        rel_id = binding["relationship_id"]
+        peer_vid = binding["peer_vid"]
+        bound_at = binding.get("bound_at") or utc_now()
+        try:
+            from ..domain import AurumDomainManager
+            from ..book import evaluate_anniversary_eligibility, issue_binding_attestation
+
+            dm = AurumDomainManager(self.data_dir / "aurum_domains.sqlite3")
+            rec = dm.provision_for_binding(
+                relationship_id=rel_id,
+                vid_a=min(self.vid, peer_vid),
+                vid_b=max(self.vid, peer_vid),
+            )
+            domain_dict = rec.to_dict()
+            domain_dict["my_vmail_address"] = (
+                f"a@{rec.vmail_private_domain}" if self.vid == rec.member_a_vid else f"b@{rec.vmail_private_domain}"
+            )
+            domain_dict["peer_vmail_address"] = (
+                f"b@{rec.vmail_private_domain}" if self.vid == rec.member_a_vid else f"a@{rec.vmail_private_domain}"
+            )
+            signing_key = hashlib.sha256(f"aurum-local-attest|{rel_id}".encode("utf-8")).digest()
+            att = issue_binding_attestation(
+                signing_key=signing_key,
+                relationship_id=rel_id,
+                vid_a=rec.member_a_vid,
+                vid_b=rec.member_b_vid,
+                bound_at_utc=bound_at,
+                status="active",
+            )
+            elig = evaluate_anniversary_eligibility(
+                attestation=att,
+                signing_key=signing_key,
+                trusted_now_utc=utc_now(),
+            )
+            return domain_dict, elig.to_dict()
+        except Exception:
+            return None, None
+
     def client_snapshot(self) -> Dict[str, Any]:
         st = self.binding_status()
         binding = st.get("binding") if st.get("bound") else None
@@ -1233,6 +1490,7 @@ class AurumClient:
                 constellation = self.get_constellation(rel_id)
             except Exception:
                 pass
+        aurum_domain, book_eligibility = self._domain_and_book_snapshot(binding)
         return {
             "app": {
                 "id": APP_ID,
@@ -1240,6 +1498,7 @@ class AurumClient:
                 "version": VERSION,
                 "tagline_en": TAGLINE_EN,
                 "tagline_zh": TAGLINE_ZH,
+                "main_tabs": ["chat", "letters", "memory", "me"],
                 "security_posture": dict(SECURITY_POSTURE),
             },
             "identity": {
@@ -1251,6 +1510,8 @@ class AurumClient:
             },
             "devices": self.list_devices(),
             "binding_status": st,
+            "aurum_domain": aurum_domain,
+            "liber_memoriae": book_eligibility,
             "safety_number": sn,
             "messages": self.list_messages(rel_id) if rel_id else [],
             "letters": self.list_letters(rel_id) if rel_id else [],

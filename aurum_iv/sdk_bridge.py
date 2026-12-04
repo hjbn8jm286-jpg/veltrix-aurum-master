@@ -255,14 +255,15 @@ class VDriveBridge:
             return 0
         removed = 0
         for p in rel_dir.iterdir():
-            if p.is_file():
+            if p.is_file() and not p.is_symlink():
                 try:
-                    sz = p.stat().st_size
+                    resolved = p.resolve()
+                    if not str(resolved).startswith(str(rel_dir)):
+                        continue
+                    sz = resolved.stat().st_size
                     if sz > 0:
-                        with open(p, "r+b") as f:
-                            f.write(b"\x00" * sz)
-                            f.flush()
-                    p.unlink()
+                        resolved.write_bytes(b"\x00" * sz)
+                    resolved.unlink()
                     removed += 1
                 except OSError:
                     pass
@@ -290,21 +291,104 @@ class VPackageBridge:
         return data
 
 
-# Actors that must never create/alter private 1:1 bindings or identity maps.
+# Actors that must never create/alter private 1:1 bindings or read private content.
 FORBIDDEN_BINDING_ACTORS: Set[str] = {
     "agent",
     "ai",
     "admin",
+    "system_admin",
     "mind",
     "v-lens",
     "vlens",
+    "v-lens-ai",
     "genesis",
     "forge",
     "chronos",
+    "chronos-public",
     "vtx",
+    "v-memory",
+    "vmemory",
     "v-council",
-    "system_admin",
+    "vcouncil",
+    "v-mail-public",
+    "vmail-public",
+    "v-drive-public",
+    "v-drive-public-search",
+    "third-party-agent",
+    "external-ai",
+    "other-vos-app",
 }
+
+FORBIDDEN_PRIVACY_READERS: Set[str] = set(FORBIDDEN_BINDING_ACTORS)
+
+
+class PrivacyDomainGuard:
+    """Enforces Chapter 15 independent privacy security domain across all AURUM IV subsystems."""
+
+    PROTECTED_SCOPES: Set[str] = {
+        "chat",
+        "letters",
+        "voice",
+        "video",
+        "calls",
+        "photos",
+        "files",
+        "shared_notes",
+        "shared_calendar",
+        "shared_todos",
+        "memory",
+        "commemorative_book",
+        "relationship_meta",
+        "private_keys",
+        "payments_private",
+    }
+
+    @classmethod
+    def assert_reader_allowed(
+        cls,
+        *,
+        actor: str,
+        scope: str,
+        relationship_id: str,
+        requester_vid: Optional[str] = None,
+        allowed_vids: Optional[Set[str]] = None,
+    ) -> None:
+        norm = (actor or "").strip().lower()
+        if norm in FORBIDDEN_PRIVACY_READERS or not norm:
+            raise IsolationViolationError(
+                f"Actor '{actor}' is forbidden from accessing AURUM IV private scope '{scope}'"
+            )
+        if norm not in ("aurum-iv", "user", "participant"):
+            raise IsolationViolationError(
+                f"Unauthorized actor '{actor}' denied access to private scope '{scope}'"
+            )
+        if allowed_vids is not None:
+            if not requester_vid or requester_vid not in allowed_vids:
+                raise IsolationViolationError(
+                    f"Requester '{requester_vid}' is not an authorized member of relationship '{relationship_id}'"
+                )
+
+    @classmethod
+    def assert_no_external_sync(cls, destination: str) -> None:
+        dest = (destination or "").strip().lower()
+        blocked = {
+            "shared.md",
+            "notion",
+            "v-memory",
+            "vmemory",
+            "chronos-public",
+            "v-mail-public",
+            "v-drive-public",
+            "public-log",
+            "agent-report",
+            "external-ai",
+            "cloud-typesetting",
+            "third-party-print",
+        }
+        if dest in blocked:
+            raise IsolationViolationError(
+                f"Private AURUM IV data must never be synced or exported automatically to '{destination}'"
+            )
 
 
 class VIDBridge:

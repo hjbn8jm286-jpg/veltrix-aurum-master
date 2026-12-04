@@ -31,7 +31,13 @@ from .primitives import (
 from .safety_number import compute_safety_number, safety_number_svg
 from .x3dh import DeviceKeyMaterial, verify_peer_bundle, x3dh_initiate, x3dh_respond
 from .ratchet import DoubleRatchetSession, MAX_SKIP
-from .attachments import decrypt_attachment, encrypt_attachment
+from .attachments import (
+    ChunkedAttachmentAssembler,
+    DEFAULT_CHUNK_SIZE,
+    decrypt_attachment,
+    encrypt_attachment,
+    encrypt_attachment_chunked,
+)
 from .local_vault import LocalVault, export_encrypted_backup, import_encrypted_backup
 from .vodozemac_bridge import VodozemacBridge, VodozemacUnavailable, find_crypto_core_binary, olm_roundtrip_selftest
 from .olm_session import (
@@ -83,6 +89,9 @@ __all__ = [
     "MAX_SKIP",
     "encrypt_attachment",
     "decrypt_attachment",
+    "encrypt_attachment_chunked",
+    "ChunkedAttachmentAssembler",
+    "DEFAULT_CHUNK_SIZE",
     "LocalVault",
     "export_encrypted_backup",
     "import_encrypted_backup",

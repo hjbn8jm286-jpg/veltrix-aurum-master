@@ -1,25 +1,21 @@
 import SwiftUI
 
+/// Native 4-Tab Root View (Chapter 4: Chat · Letters · Memory · Me).
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
 
     var body: some View {
-        TabView(selection: $store.space) {
-            ForEach(AurumSpace.allCases) { space in
+        TabView(selection: $store.tab) {
+            ForEach(AurumTab.allCases) { tab in
                 NavigationStack {
-                    spaceBody(space)
-                        .navigationTitle(space.rawValue)
+                    tabBody(tab)
+                        .navigationTitle(tab.zhTitle)
                         .navigationBarTitleDisplayMode(.large)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Text(space.subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(AurumTheme.gold)
-                            }
-                        }
                 }
-                .tabItem { Text(space.subtitle) }
-                .tag(space)
+                .tabItem {
+                    Label(tab.zhTitle, systemImage: tab.systemImage)
+                }
+                .tag(tab)
             }
         }
         .tint(AurumTheme.gold)
@@ -27,27 +23,30 @@ struct RootView: View {
     }
 
     @ViewBuilder
-    private func spaceBody(_ space: AurumSpace) -> some View {
-        switch space {
-        case .messages: MessagesView()
+    private func tabBody(_ tab: AurumTab) -> some View {
+        switch tab {
+        case .chat: ChatView()
         case .letters: LettersView()
-        case .memories: MemoriesView()
-        case .constellation: ConstellationView()
-        case .timeCapsule: TimeCapsuleView()
-        case .quiet: QuietSpaceView()
-        case .sovereign: SovereignView()
+        case .memory: MemoryView()
+        case .me: MeView()
         }
     }
 }
 
-struct MessagesView: View {
+struct ChatView: View {
     @EnvironmentObject private var store: AppStore
     @State private var draft = ""
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if store.messages.isEmpty {
+                        Text("端到端加密私人对话。发送第一条消息开始聊天。")
+                            .font(.subheadline)
+                            .foregroundStyle(AurumTheme.ivory.opacity(0.65))
+                            .padding(.top, 24)
+                    }
                     ForEach(store.messages) { line in
                         HStack {
                             if line.direction == .out { Spacer(minLength: 40) }
@@ -55,20 +54,20 @@ struct MessagesView: View {
                                 .padding(12)
                                 .foregroundStyle(line.direction == .out ? AurumTheme.obsidian : AurumTheme.ivory)
                                 .background(line.direction == .out ? AurumTheme.gold : AurumTheme.ink)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             if line.direction == .in { Spacer(minLength: 40) }
                         }
                     }
                 }
                 .padding()
             }
-            HStack {
-                TextField("Write a whisper…", text: $draft)
+            HStack(spacing: 10) {
+                TextField("输入消息…", text: $draft)
                     .textFieldStyle(.plain)
                     .padding(10)
                     .background(AurumTheme.ink)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                Button("Send") {
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                Button("发送") {
                     store.sendText(draft)
                     draft = ""
                 }
@@ -84,10 +83,16 @@ struct MessagesView: View {
 
 struct LettersView: View {
     @EnvironmentObject private var store: AppStore
+
     var body: some View {
         List {
+            Section {
+                Text("Powered by V-Mail Private · 独立私人邮件域")
+                    .font(.caption)
+                    .foregroundStyle(AurumTheme.gold)
+            }
             if store.letters.isEmpty {
-                Text("No letters yet. Compose a sealed letter after binding.")
+                Text("还没有私人书信。绑定完成后可通过专属私人邮件域寄信或设定未来书信。")
                     .foregroundStyle(AurumTheme.ivory.opacity(0.7))
             }
             ForEach(store.letters) { letter in
@@ -102,16 +107,39 @@ struct LettersView: View {
     }
 }
 
-struct MemoriesView: View {
+struct MemoryView: View {
     @EnvironmentObject private var store: AppStore
+    @State private var newTitle = ""
+    @State private var newBody = ""
+
     var body: some View {
-        List(store.memories) { mem in
-            VStack(alignment: .leading) {
-                HStack {
-                    Text(mem.title).font(.headline)
-                    if mem.starred { Image(systemName: "star.fill").foregroundStyle(AurumTheme.gold) }
+        List {
+            Section("发布纯文字回忆") {
+                TextField("标题（可选）", text: $newTitle)
+                TextField("写下文字、日记或故事…", text: $newBody)
+                Button("发布至 Memory") {
+                    store.publishTextMemory(title: newTitle, body: newBody)
+                    newTitle = ""
+                    newBody = ""
                 }
-                Text(mem.story).font(.body)
+                .foregroundStyle(AurumTheme.gold)
+            }
+            Section("LIBER MEMORIAE · 一周年实体纪念书") {
+                Text("连续保持同一有效绑定关系满一个自然年后解锁一键纪念书生成。普通个人数据导出永不受限。")
+                    .font(.caption)
+                    .foregroundStyle(AurumTheme.ivory.opacity(0.75))
+            }
+            Section("共同回忆") {
+                if store.memories.isEmpty {
+                    Text("还没有回忆记录。")
+                        .foregroundStyle(AurumTheme.ivory.opacity(0.65))
+                }
+                ForEach(store.memories) { mem in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(mem.title).font(.headline).foregroundStyle(AurumTheme.gold)
+                        Text(mem.story).font(.body)
+                    }
+                }
             }
         }
         .scrollContentBackground(.hidden)
@@ -119,70 +147,29 @@ struct MemoriesView: View {
     }
 }
 
-struct ConstellationView: View {
-    var body: some View {
-        ZStack {
-            AurumTheme.obsidian.ignoresSafeArea()
-            VStack(spacing: 24) {
-                Image(systemName: "sparkle")
-                    .font(.system(size: 48))
-                    .foregroundStyle(AurumTheme.gold)
-                Text("双星")
-                    .font(.largeTitle)
-                    .foregroundStyle(AurumTheme.ivory)
-                Text("Shared stars appear after memories are marked.")
-                    .foregroundStyle(AurumTheme.ivory.opacity(0.7))
-                    .multilineTextAlignment(.center)
-                    .padding()
-            }
-        }
-    }
-}
-
-struct TimeCapsuleView: View {
-    var body: some View {
-        ContentUnavailableView("Time Capsule", systemImage: "hourglass", description: Text("Schedule a sealed note. Unlock is client-scheduled, not a cryptographic time-lock claim."))
-            .foregroundStyle(AurumTheme.ivory)
-            .background(AurumTheme.obsidian)
-    }
-}
-
-struct QuietSpaceView: View {
+struct MeView: View {
     @EnvironmentObject private var store: AppStore
-    var body: some View {
-        Form {
-            Toggle("Hide notification message bodies", isOn: $store.quietHidePreviews)
-            Toggle("Dark mode", isOn: Binding(
-                get: { store.colorScheme != .light },
-                set: { store.colorScheme = $0 ? .dark : .light }
-            ))
-            Text("No read receipts or presence by default.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-    }
-}
 
-struct SovereignView: View {
-    @EnvironmentObject private var store: AppStore
     var body: some View {
         List {
-            Section("Identity") {
-                LabeledContent("Device", value: store.identity.deviceId)
-                LabeledContent("Bound", value: store.bound ? "yes" : "no")
+            Section("唯一连接与专属域名") {
+                LabeledContent("设备", value: store.identity.label)
+                LabeledContent("连接状态", value: store.bound ? "已绑定" : "未绑定")
+                if !store.aurumDomainUri.isEmpty {
+                    LabeledContent("专属域", value: store.aurumDomainUri)
+                }
             }
-            Section("Safety Number") {
-                Text(store.safetyNumber.isEmpty ? "Verify after unique bind" : store.safetyNumber)
-                    .font(.system(.body, design: .monospaced))
-                Button("Scan invite QR") {}
-                Button("Show Safety Number QR") {}
+            Section("免打扰与隐私") {
+                Toggle("静谧免打扰模式", isOn: $store.quietMode)
+                Toggle("发送已读回执", isOn: $store.readReceiptsEnabled)
             }
-            Section("Status") {
-                Text(store.statusLine)
-                Text("Protocol default: aurum-iv/2 (Olm). Independent audit: not performed.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            Section("安全说明") {
+                Text("端到端加密（vodozemac Olm 默认启用，禁止静默降级）。内部实验阶段，尚未完成独立第三方密码学审计。")
+                    .font(.caption)
+                    .foregroundStyle(AurumTheme.ivory.opacity(0.7))
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(AurumTheme.obsidian)
     }
 }

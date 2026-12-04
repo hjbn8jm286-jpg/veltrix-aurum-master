@@ -1,0 +1,21 @@
+{
+  "version": "0.5.0-master",
+  "measurement_scope": "local_processing_only_no_fake_network_rtt",
+  "olm_roundtrip_selftest_ok": true,
+  "olm_roundtrip_selftest_ms": 26.27,
+  "chunked_1mb_encrypt_ms": 5.92,
+  "chunked_1mb_decrypt_ms": 6.0,
+  "book_draft_generate_ms": 4.05,
+  "book_300dpi_pdf_and_epub_export_ms": 1215.23,
+  "book_page_count": 5,
+  "book_spine_width_mm": 6.45,
+  "sample_files": {
+    "interior_print_pdf": "/Users/dangzihao/Veltrix-AURUM-Master/artifacts/liber-memoriae-sample/interior_print.pdf",
+    "reading_pdf": "/Users/dangzihao/Veltrix-AURUM-Master/artifacts/liber-memoriae-sample/reading_edition.pdf",
+    "cover_front_pdf": "/Users/dangzihao/Veltrix-AURUM-Master/artifacts/liber-memoriae-sample/cover_front_print.pdf",
+    "cover_back_pdf": "/Users/dangzihao/Veltrix-AURUM-Master/artifacts/liber-memoriae-sample/cover_back_print.pdf",
+    "spine_pdf": "/Users/dangzihao/Veltrix-AURUM-Master/artifacts/liber-memoriae-sample/spine_print.pdf",
+    "epub": "/Users/dangzihao/Veltrix-AURUM-Master/artifacts/liber-memoriae-sample/liber_memoriae.epub",
+    "preflight_report": "/Users/dangzihao/Veltrix-AURUM-Master/artifacts/liber-memoriae-sample/preflight_report.json"
+  }
+}

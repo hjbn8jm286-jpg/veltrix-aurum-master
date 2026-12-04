@@ -309,6 +309,57 @@ class EncryptedClientStore:
             )
             return cur.rowcount > 0
 
+    def get_message(self, relationship_id: str, msg_id: str) -> Optional[Dict[str, Any]]:
+        with self.read() as conn:
+            r = conn.execute(
+                """SELECT msg_id, relationship_id, direction, created_at, delivery_status, sealed_payload
+                   FROM messages_local WHERE relationship_id = ? AND msg_id = ?""",
+                (relationship_id, msg_id),
+            ).fetchone()
+        if r is None:
+            return None
+        body = self.vault.open_json(r["sealed_payload"], purpose="message", aad=f"{relationship_id}:{r['msg_id']}")
+        return {
+            "msg_id": r["msg_id"],
+            "relationship_id": r["relationship_id"],
+            "direction": r["direction"],
+            "created_at": r["created_at"],
+            "delivery_status": r["delivery_status"],
+            **body,
+        }
+
+    def mutate_message_payload(self, relationship_id: str, msg_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        with self.tx() as conn:
+            r = conn.execute(
+                "SELECT direction, created_at, delivery_status, sealed_payload FROM messages_local WHERE relationship_id = ? AND msg_id = ?",
+                (relationship_id, msg_id),
+            ).fetchone()
+            if r is None:
+                return None
+            body = self.vault.open_json(r["sealed_payload"], purpose="message", aad=f"{relationship_id}:{msg_id}")
+            body.update(updates)
+            sealed = self.vault.seal_json(body, purpose="message", aad=f"{relationship_id}:{msg_id}")
+            conn.execute(
+                "UPDATE messages_local SET sealed_payload = ? WHERE relationship_id = ? AND msg_id = ?",
+                (sealed, relationship_id, msg_id),
+            )
+            return {
+                "msg_id": msg_id,
+                "relationship_id": relationship_id,
+                "direction": r["direction"],
+                "created_at": r["created_at"],
+                "delivery_status": r["delivery_status"],
+                **body,
+            }
+
+    def delete_local_message(self, relationship_id: str, msg_id: str) -> bool:
+        with self.tx() as conn:
+            cur = conn.execute(
+                "DELETE FROM messages_local WHERE relationship_id = ? AND msg_id = ?",
+                (relationship_id, msg_id),
+            )
+            return cur.rowcount > 0
+
     def list_messages(self, relationship_id: str, limit: int = 200) -> List[Dict[str, Any]]:
         with self.read() as conn:
             rows = conn.execute(

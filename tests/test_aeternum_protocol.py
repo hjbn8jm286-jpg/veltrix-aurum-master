@@ -29,7 +29,11 @@ def _queued(test, recipient_vid):
 
 class AeternumPolicyUnitTests(unittest.TestCase):
     def test_version_is_aeternum(self):
-        self.assertIn("aeternum", VERSION)
+        # Lineage: aeternum-0.3 -> confluence-0.4 -> master-0.5 retains Aeternum Olm-default policy.
+        self.assertTrue(
+            any(tag in VERSION for tag in ("aeternum", "confluence", "master")),
+            f"unexpected VERSION={VERSION}",
+        )
 
     def test_default_policy_requires_olm_when_core_present(self):
         if find_crypto_core_binary() is None:

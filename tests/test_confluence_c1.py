@@ -20,7 +20,7 @@ class ConfluenceC1Tests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="aurum-c1-"))
 
     def test_version_and_honesty(self):
-        self.assertTrue(VERSION.startswith("0.4.0-confluence"))
+        self.assertTrue(VERSION.startswith(("0.4.0-confluence", "0.5.0-master")))
         self.assertEqual(SECURITY_POSTURE["runtime"], "host-bridge")
         self.assertIs(SECURITY_POSTURE["vos_identity_keys_unified"], False)
         self.assertIs(SECURITY_POSTURE["hardware_hsm"], False)
@@ -30,7 +30,7 @@ class ConfluenceC1Tests(unittest.TestCase):
 
     def test_manifest_confluence_linked_host_bridge(self):
         m = VPackageBridge().load_manifest()
-        self.assertEqual(m["version"], "0.4.0-confluence")
+        self.assertIn(m["version"], ("0.4.0-confluence", "0.5.0-master"))
         self.assertEqual(m["runtime"], "host-bridge")
         self.assertEqual(m["status"], "linked")
         self.assertNotEqual(m.get("runtime"), "veltrix-native")

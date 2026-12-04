@@ -1,51 +1,37 @@
 import SwiftUI
 import WebKit
 
-/// Native window chrome + embedded local UI served by the host-bridge runtime.
-/// This is an independent .app entry (Dock / menu / notifications), not a user-launched browser tab.
+/// Native macOS application window for AURUM IV (4-tab Master Productization UI).
+/// Independent AURUM IV.app entry (Dock / menu / Keychain / notifications), not a user-launched browser tab.
 struct ContentView: View {
     @StateObject private var bridge = RuntimeBridge.shared
-    @State private var space: Space = .messages
-
-    enum Space: String, CaseIterable, Identifiable {
-        case messages = "Messages"
-        case letters = "Letters"
-        case memories = "Memories"
-        case constellation = "Constellation"
-        case timeCapsule = "Time Capsule"
-        case quiet = "Quiet Space"
-        case sovereign = "Sovereign Connection"
-        var id: String { rawValue }
-    }
 
     var body: some View {
-        NavigationSplitView {
-            List(Space.allCases, selection: $space) { item in
-                Text(item.rawValue)
-                    .tag(item)
-                    .foregroundStyle(Color(red: 0.961, green: 0.945, blue: 0.910))
-            }
-            .navigationTitle("AURUM IV")
-            .listStyle(.sidebar)
-        } detail: {
-            ZStack {
-                LinearGradient(
-                    colors: [Color(red: 0.04, green: 0.04, blue: 0.05), Color(red: 0.09, green: 0.08, blue: 0.07)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+        ZStack {
+            Color(red: 0.043, green: 0.043, blue: 0.051)
                 .ignoresSafeArea()
-                if let url = bridge.uiURL {
-                    LocalWebView(url: url)
-                        .clipShape(RoundedRectangle(cornerRadius: 0))
-                } else if let err = bridge.lastError {
-                    Text(err).foregroundStyle(.red).padding()
-                } else {
-                    ProgressView("Starting Aeternum runtime…")
-                        .tint(Color(red: 0.79, green: 0.66, blue: 0.42))
+            if let url = bridge.uiURL {
+                LocalWebView(url: url)
+            } else if let err = bridge.lastError {
+                VStack(spacing: 12) {
+                    Text("AURUM IV")
+                        .font(.title2)
+                        .foregroundStyle(Color(red: 0.788, green: 0.659, blue: 0.416))
+                    Text(err)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal)
+                }
+            } else {
+                VStack(spacing: 14) {
+                    Text("AURUM IV")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(Color(red: 0.788, green: 0.659, blue: 0.416))
+                    ProgressView("正在启动加密通信内核…")
+                        .tint(Color(red: 0.788, green: 0.659, blue: 0.416))
                 }
             }
         }
+        .frame(minWidth: 820, minHeight: 560)
         .preferredColorScheme(.dark)
     }
 }

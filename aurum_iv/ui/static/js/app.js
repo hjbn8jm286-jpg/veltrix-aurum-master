@@ -1,208 +1,677 @@
-(() => {
+/* AURUM IV — Master Productization 4-Tab Client Controller (Chat · Letters · Memory · Me) */
+(function () {
   "use strict";
-  const $ = (s) => document.querySelector(s);
-  const $$ = (s) => Array.from(document.querySelectorAll(s));
-  const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
   let state = null;
-  let replyTo = null;
-  let searchActive = false;
+  let activeTab = "chat";
+  let memoryFilter = "all";
+  let replyToMsgId = null;
 
-  async function api(path, body) {
-    const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-    const r = await fetch(path, opt);
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.message || j.error || r.statusText);
-    return j;
-  }
-  const toast = (m) => { const b = $("#alertBanner"); b.textContent = m; b.dataset.toast = "1"; b.dataset.alertId = ""; b.classList.remove("hidden"); clearTimeout(toast._t); toast._t = setTimeout(() => { delete b.dataset.toast; b.classList.add("hidden"); }, 6000); };
-  $("#alertBanner").addEventListener("click", () => {
-    const b = $("#alertBanner"), id = b.dataset.alertId;
-    if (id) { const d = JSON.parse(localStorage.getItem("aurum.dismissedAlerts") || "[]"); d.push(id); localStorage.setItem("aurum.dismissedAlerts", JSON.stringify(d.slice(-200))); }
-    delete b.dataset.toast; b.classList.add("hidden");
-  });
+  const $ = (id) => document.getElementById(id);
 
-  function applyTheme(prefs) {
-    const root = document.documentElement;
-    const th = (state && state.themes && state.themes[prefs.theme]) || null;
-    root.dataset.theme = prefs.theme; root.dataset.mode = prefs.mode;
-    root.dataset.reducedMotion = prefs.reduced_motion ? "1" : "0";
-    root.dataset.contrast = prefs.high_contrast ? "1" : "0";
-    if (!th) return;
-    const t = th[prefs.mode];
-    const map = { bg: "bg", bg2: "bg2", surface: "surface", surface2: "surface2", border: "border", fg: "fg", muted: "muted", gold: "gold", gold_bright: "gold-bright", accent: "accent", glow: "glow" };
-    Object.entries(map).forEach(([k, v]) => root.style.setProperty("--" + v, t[k]));
+  function toast(msg) {
+    const el = $("toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.add("hidden"), 3200);
   }
 
-  function render() {
-    if (!state) return;
-    const s = state, prefs = s.quiet_prefs;
-    applyTheme(prefs);
-    $("#selfName").textContent = s.identity.display_name;
-    $("#selfVid").textContent = s.identity.vid;
-    $("#runtimeNotice").textContent = `${s.app.version} · ${s.app.security_posture.runtime}`;
-    const b = s.binding_status, bound = !!(b && b.bound);
-    const badge = $("#bindingBadge");
-    badge.textContent = bound ? "唯一连接已建立" : "未绑定"; badge.classList.toggle("bound", bound);
-    const chip = $("#e2eChip");
-    if (bound) {
-      const v = s.safety_number && s.safety_number.verified;
-      chip.textContent = v ? "端到端加密 · 已核验" : "端到端加密 · 待核验安全号码";
-      chip.className = "e2e-chip " + (v ? "ok" : "warn");
-      $("#peerHeader").textContent = b.binding.peer_display_name || "唯一连接";
-      $("#peerSubtitle").textContent = "Among billions, one connection.";
-    } else {
-      chip.textContent = "未建立连接"; chip.className = "e2e-chip";
-      $("#peerHeader").textContent = "AURUM IV"; $("#peerSubtitle").textContent = "亿万人海，唯一连接。";
+  async function apiGet(path) {
+    const res = await fetch(path, { credentials: "same-origin" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || data.error || "Request failed");
+    return data;
+  }
+
+  async function apiPost(path, payload) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+      credentials: "same-origin",
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || data.error || "Request failed");
+    return data;
+  }
+
+  function switchTab(tab) {
+    if (!["chat", "letters", "memory", "me"].includes(tab)) return;
+    activeTab = tab;
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      const isAct = btn.dataset.tab === tab;
+      btn.classList.toggle("active", isAct);
+      btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    });
+    document.querySelectorAll(".tab-panel").forEach((sec) => {
+      sec.classList.toggle("active", sec.id === "tab-" + tab);
+    });
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      return d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+    } catch (_) {
+      return String(iso).slice(0, 16);
     }
-    // Only security-significant events surface as a banner; routine binding events stay silent (Quiet Space).
-    const LABELS = {
-      peer_key_or_device_changed: "对方的身份密钥或授权设备发生变化。请重新核验安全号码。",
-      relationship_unbound: "唯一连接已解除，后续通信与共享空间访问已立即撤销。",
-      envelope_rejected: "一条未通过完整性/重放校验的密文已被拒收。",
-    };
-    const dismissed = JSON.parse(localStorage.getItem("aurum.dismissedAlerts") || "[]");
-    const sig = (s.security_alerts || []).filter((a) => !a.acknowledged && LABELS[a.type] && !dismissed.includes(a.alert_id));
-    const bn = $("#alertBanner");
-    if (sig.length) {
-      const a = sig[0];
-      bn.textContent = "安全提醒：" + LABELS[a.type] + "（点击此处确认并关闭）";
-      bn.style.cursor = "pointer"; bn.dataset.alertId = a.alert_id; bn.classList.remove("hidden");
-    } else if (!bn.dataset.toast) bn.classList.add("hidden");
-    renderMessages(s.messages); renderLetters(); renderMemories(); renderConstellation(); renderCapsules();
-    renderSecurity(); renderQuiet();
   }
 
-  function renderMessages(list) {
-    const f = $("#messagesFeed");
-    if (!list.length) { f.innerHTML = `<div class="empty-state">${state.binding_status.bound ? "尚无消息。此处只属于你们两人。" : "请先在「唯一连接与安全」中建立绑定。"}</div>`; return; }
-    const byId = Object.fromEntries(list.map((m) => [m.msg_id, m]));
-    f.innerHTML = list.map((m) => {
-      const q = m.reply_to && byId[m.reply_to] ? `<div class="quote">${esc((byId[m.reply_to].text || byId[m.reply_to].caption || "[附件]").slice(0, 80))}</div>` : "";
-      let body = "";
-      if (m.kind === "attachment" && m.attachment) {
-        const a = m.attachment;
-        body = a.mime_type && a.mime_type.startsWith("image/") ? `<img class="att-img" src="/api/attachment?msg_id=${encodeURIComponent(m.msg_id)}" alt="">` : "";
-        body += `<div>📎 ${esc(a.filename)} <span class="muted">(${a.size_bytes} B · ${esc(a.kind)})</span></div>`;
-        if (m.caption) body += `<div>${esc(m.caption)}</div>`;
-      } else body = esc(m.text);
-      const st = { delivered_to_relay: "已送达中继", delivered_to_peer: "已送达对方", read: "已读" }[m.delivery_status] || m.delivery_status;
-      return `<div class="bubble ${m.direction}" data-id="${esc(m.msg_id)}">${q}${body}<div class="meta"><span>${esc((m.created_at || "").replace("T", " ").replace("Z", ""))}</span>${m.direction === "out" ? `<span>${st}</span>` : `<span class="reply-link" data-reply="${esc(m.msg_id)}">回复</span>`}</div></div>`;
-    }).join("");
-    f.scrollTop = f.scrollHeight;
-    $$("[data-reply]").forEach((el) => el.onclick = () => { replyTo = el.dataset.reply; const m = byId[replyTo]; $("#replyPreview").innerHTML = `<span>回复：${esc((m.text || m.caption || "[附件]").slice(0, 60))}</span><span style="cursor:pointer" id="cancelReply">✕</span>`; $("#replyPreview").classList.remove("hidden"); $("#cancelReply").onclick = clearReply; $("#msgInput").focus(); });
-    if (state.quiet_prefs.read_receipts_enabled) list.filter((m) => m.direction === "in" && m.delivery_status !== "read_sent" && !renderMessages._r?.has(m.msg_id)).slice(-3).forEach((m) => { (renderMessages._r ||= new Set()).add(m.msg_id); api("/api/messages/read", { msg_id: m.msg_id }).catch(() => {}); });
+  function renderChat() {
+    const bound = Boolean(state && state.binding_status && state.binding_status.bound);
+    const binding = bound ? state.binding_status.binding : null;
+    $("unbound-welcome").classList.toggle("hidden", bound);
+    $("chat-workspace").classList.toggle("hidden", !bound);
+    if (!bound) {
+      $("chat-peer-title").textContent = "唯一连接";
+      $("chat-peer-sub").textContent = "尚未建立绑定 · 仅允许 1:1 私人连接";
+      return;
+    }
+    $("chat-peer-title").textContent = binding.peer_display_name || binding.peer_vid;
+    const dom = state.aurum_domain;
+    $("chat-peer-sub").textContent = dom
+      ? "端到端加密 · 专属域 " + dom.vos_private_uri
+      : "端到端加密私人对话";
+
+    const feed = $("chat-messages");
+    feed.textContent = "";
+    const query = ($("chat-search-input").value || "").trim().toLowerCase();
+    const msgs = (state.messages || []).filter((m) => {
+      if (!query) return true;
+      const hay = ((m.text || "") + " " + (m.caption || "") + " " + ((m.attachment || {}).filename || "")).toLowerCase();
+      return hay.includes(query);
+    });
+
+    if (!msgs.length) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = query ? "没有匹配的本地消息。" : "还没有消息，发送第一句话开始你们的私人对话。";
+      feed.appendChild(empty);
+      return;
+    }
+
+    msgs.forEach((m) => {
+      const row = document.createElement("div");
+      row.className = "msg-row " + (m.direction === "out" ? "out" : "in");
+
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble";
+
+      if (m.quote_preview) {
+        const q = document.createElement("div");
+        q.className = "msg-quote";
+        q.textContent = "回复：" + m.quote_preview;
+        bubble.appendChild(q);
+      }
+
+      if (m.recalled) {
+        const rec = document.createElement("em");
+        rec.className = "muted";
+        rec.textContent = "消息已撤回（提示：无法删除对方此前已保存或截图的内容）";
+        bubble.appendChild(rec);
+      } else if (m.attachment) {
+        const link = document.createElement("a");
+        link.href = "/api/attachment?msg_id=" + encodeURIComponent(m.msg_id);
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = "📎 " + (m.attachment.filename || "加密附件");
+        link.style.color = "var(--gold)";
+        bubble.appendChild(link);
+        if (m.caption) {
+          const cap = document.createElement("div");
+          cap.textContent = m.caption;
+          bubble.appendChild(cap);
+        }
+      } else {
+        const txt = document.createElement("div");
+        txt.textContent = m.text || "";
+        bubble.appendChild(txt);
+      }
+
+      row.appendChild(bubble);
+
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+      const statusText = m.delivery_status === "read" ? "已读" : m.delivery_status === "delivered_to_peer" ? "对方设备已收到" : "已发送";
+      meta.textContent = fmtTime(m.created_at) + (m.edited_at ? " · 已编辑" : "") + (m.favorited ? " · ★" : "") + (m.direction === "out" ? " · " + statusText : "");
+      row.appendChild(meta);
+
+      if (!m.recalled) {
+        const actions = document.createElement("div");
+        actions.className = "msg-actions";
+        const btnReply = document.createElement("button");
+        btnReply.textContent = "回复";
+        btnReply.onclick = () => {
+          replyToMsgId = m.msg_id;
+          $("reply-preview-text").textContent = "回复：" + (m.text || m.caption || "附件").slice(0, 50);
+          $("reply-bar").classList.remove("hidden");
+          $("chat-input").focus();
+        };
+        actions.appendChild(btnReply);
+
+        const btnFav = document.createElement("button");
+        btnFav.textContent = m.favorited ? "取消收藏" : "收藏";
+        btnFav.onclick = async () => {
+          await apiPost("/api/messages/favorite", { msg_id: m.msg_id, favorited: !m.favorited });
+          await refreshState();
+        };
+        actions.appendChild(btnFav);
+
+        if (m.direction === "out" && m.kind === "text") {
+          const btnEdit = document.createElement("button");
+          btnEdit.textContent = "编辑";
+          btnEdit.onclick = async () => {
+            const next = window.prompt("编辑消息：", m.text || "");
+            if (next && next.trim()) {
+              await apiPost("/api/messages/edit", { msg_id: m.msg_id, text: next.trim() });
+              await refreshState();
+            }
+          };
+          actions.appendChild(btnEdit);
+
+          const btnRecall = document.createElement("button");
+          btnRecall.textContent = "撤回";
+          btnRecall.onclick = async () => {
+            if (!window.confirm("确认撤回此消息？（注意：无法删除对方此前已保存、复制或截图的内容）")) return;
+            await apiPost("/api/messages/recall", { msg_id: m.msg_id });
+            toast("已发送撤回请求");
+            await refreshState();
+          };
+          actions.appendChild(btnRecall);
+        }
+
+        const btnDel = document.createElement("button");
+        btnDel.textContent = "本地删除";
+        btnDel.onclick = async () => {
+          await apiPost("/api/messages/delete", { msg_id: m.msg_id });
+          await refreshState();
+        };
+        actions.appendChild(btnDel);
+
+        row.appendChild(actions);
+      }
+
+      feed.appendChild(row);
+    });
+    feed.scrollTop = feed.scrollHeight;
   }
-  function clearReply() { replyTo = null; $("#replyPreview").classList.add("hidden"); }
 
   function renderLetters() {
-    const L = state.letters, el = $("#lettersList");
-    el.innerHTML = L.length ? L.map((l) => `<div class="item-card ${esc(l.stationery)} ${l.locked_until_delivery ? "locked" : ""}"><div class="t">${esc(l.title)}</div><div class="m">${esc(l.sender_name)} · ${esc((l.sent_at || "").slice(0, 10))}${l.deliver_at ? " · 显现于 " + esc(l.deliver_at) : ""}</div>${l.locked_until_delivery ? "<div class='muted'>此信尚未到显现时间（客户端定时隐藏）</div>" : `<div style="white-space:pre-wrap">${esc(l.body)}</div>${l.handwriting_svg ? `<img class="hand-svg" src="data:image/svg+xml;utf8,${encodeURIComponent(l.handwriting_svg)}">` : ""}`}</div>`).join("") : `<div class="empty-state">书信匣为空</div>`;
-  }
-  function renderMemories() {
-    const M = state.memories, el = $("#memoriesList");
-    el.innerHTML = M.length ? M.map((m) => `<div class="item-card"><div class="t">${esc(m.title)}</div><div class="m">${esc(m.memory_date)} · ${esc(m.memory_type)} · ${esc(m.sender_name)}</div><div style="white-space:pre-wrap">${esc(m.story)}</div><div style="margin-top:8px"><label class="check-row"><input type="checkbox" data-star="${esc(m.memory_id)}" ${m.starred ? "checked" : ""}><span>点亮于双星星座</span></label></div></div>`).join("") : `<div class="empty-state">纪念馆尚无条目</div>`;
-    $$("[data-star]").forEach((c) => c.onchange = async () => { try { await api("/api/constellation/toggle", { memory_id: c.dataset.star, starred: c.checked }); await refresh(); } catch (e) { toast(e.message); } });
-  }
-  function renderConstellation() {
-    const c = state.constellation, st = $("#constellationCanvas");
-    if (!c || !c.bound) { st.innerHTML = `<div class="empty-state">建立唯一绑定后生成专属双星标识</div>`; $("#constellationCode").textContent = "—"; $("#constellationLegend").innerHTML = ""; return; }
-    $("#constellationCode").textContent = c.catalog_code;
-    const [a, b] = c.primary_stars, ang = c.orbit_angle_deg;
-    const star = (x, y, r, col) => `<path d="M${x} ${y - r} L${x + r * .28} ${y - r * .28} L${x + r} ${y} L${x + r * .28} ${y + r * .28} L${x} ${y + r} L${x - r * .28} ${y + r * .28} L${x - r} ${y} L${x - r * .28} ${y - r * .28} Z" fill="${col}"/>`;
-    const mem = c.memory_stars.map((s) => `<g><circle cx="${s.x}" cy="${s.y}" r="${s.magnitude * 1.6}" fill="#E2C78E" opacity=".85"><title>${esc(s.title)} · ${esc(s.memory_date)}</title></circle><circle cx="${s.x}" cy="${s.y}" r="${s.magnitude * 3.4}" fill="none" stroke="#C9A86A" stroke-opacity=".18"/></g>`).join("");
-    st.innerHTML = `<svg viewBox="0 0 440 280" role="img" aria-label="Constellation"><g transform="rotate(${ang - 90} 220 140)"><ellipse cx="220" cy="140" rx="${c.binary_separation}" ry="${c.binary_separation * .46}" fill="none" stroke="#C9A86A" stroke-opacity=".35" stroke-dasharray="3 5"/></g>${mem}${star(a.x, a.y, 12, "#C9A86A")}${star(b.x, b.y, 12, "#E2C78E")}<text x="${a.x}" y="${a.y + 28}" fill="#B6AFA1" font-size="11" text-anchor="middle">${esc(a.label)}</text><text x="${b.x}" y="${b.y + 28}" fill="#B6AFA1" font-size="11" text-anchor="middle">${esc(b.label)}</text></svg>`;
-    $("#constellationLegend").innerHTML = `<span>已点亮回忆 ${c.memory_stars.length}</span><span>轨道角 ${c.orbit_angle_deg}°</span><span>仅显示双方主动选择保存的回忆</span>`;
-  }
-  function renderCapsules() {
-    const C = state.time_capsules, el = $("#capsulesList");
-    el.innerHTML = C.length ? C.map((c) => `<div class="item-card ${c.unlocked ? "" : "locked"}"><div class="t">${esc(c.title)}</div><div class="m">开启于 ${esc(c.unlock_at)} · ${esc(c.lock_mode)}</div>${c.unlocked ? `<div style="white-space:pre-wrap">${esc(c.message)}</div>` : "<div class='muted'>尚未到开启时间（客户端定时隐藏，非密码学时间锁）</div>"}</div>`).join("") : `<div class="empty-state">尚无胶囊</div>`;
-  }
-  function renderSecurity() {
-    const s = state, b = s.binding_status, ctr = $("#bindingControls");
-    let h = "";
-    if (b.bound) {
-      h += `<div class="item-card"><div class="t">${esc(b.binding.peer_display_name)}</div><div class="mono muted">${esc(b.binding.peer_vid)}</div><div class="m">关系标识 ${esc(b.binding.relationship_id)} · 建立于 ${esc(b.binding.bound_at)}</div></div><button class="btn danger" id="unbindBtn">单方解除绑定（立即撤销通信与共享空间访问）</button>`;
-    } else {
-      h += `<button class="btn gold" id="mkInviteBtn">生成一次性邀请</button><div id="inviteOut" class="stack"></div><hr class="sep"><div class="stack"><input type="text" id="accCode" placeholder="邀请码 AURUM-XXXX-XXXX"><input type="text" id="accToken" placeholder="邀请令牌"><button class="btn" id="acceptBtn">接受邀请（受邀方主动确认）</button></div>`;
-      const pend = (b.pending_invitations || []).filter((i) => i.creator_vid === s.identity.vid && i.status === "pending_creator_confirm");
-      pend.forEach((i) => { h += `<div class="item-card"><div class="m">受邀方已接受，等待你最终确认</div><div class="mono">${esc(i.invitee_vid)}</div><button class="btn gold sm" data-confirm="${esc(i.invite_id)}" data-invitee="${esc(i.invitee_vid)}">核验后确认绑定</button></div>`; });
+    const dom = state && state.aurum_domain;
+    $("letters-domain-line").textContent = dom
+      ? "Powered by V-Mail Private · 你的私人地址：" + dom.my_vmail_address
+      : "Powered by V-Mail Private · 完成唯一绑定后自动创建独立私人邮件域";
+
+    const list = $("letters-list");
+    list.textContent = "";
+    const letters = (state && state.letters) || [];
+    const capsules = (state && state.time_capsules) || [];
+
+    if (!letters.length && !capsules.length) {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = "<p class='muted'>还没有私人书信。点击右上角「写一封信」，即可通过独立私人邮件域向唯一连接对象寄信或设定未来送达书信。</p>";
+      list.appendChild(card);
+      return;
     }
-    ctr.innerHTML = h;
-    const un = $("#unbindBtn"); if (un) un.onclick = async () => { if (confirm("确认单方解除绑定？此操作立即生效，旧数据不会迁移到新关系。")) { try { await api("/api/binding/unbind", {}); await refresh(); } catch (e) { toast(e.message); } } };
-    const mk = $("#mkInviteBtn"); if (mk) mk.onclick = async () => { try { const i = await api("/api/binding/invite", { ttl_hours: 24 }); $("#inviteOut").innerHTML = `<div class="item-card"><div class="mono">码：${esc(i.invite_code)}</div><div class="mono" style="word-break:break-all">令牌：${esc(i.invite_token)}</div><div class="mono" style="word-break:break-all">${esc(i.invite_link)}</div><div class="sn-qr">${i.qr_svg}</div></div>`; } catch (e) { toast(e.message); } };
-    const ac = $("#acceptBtn"); if (ac) ac.onclick = async () => { try { await api("/api/binding/accept", { invite_code: $("#accCode").value.trim(), invite_token: $("#accToken").value.trim() }); toast("已接受，等待对方最终确认"); await refresh(); } catch (e) { toast(e.message); } };
-    $$("[data-confirm]").forEach((x) => x.onclick = async () => { try { await api("/api/binding/confirm", { invite_id: x.dataset.confirm, expected_invitee_vid: x.dataset.invitee }); await refresh(); } catch (e) { toast(e.message); } });
 
-    const sp = $("#safetyPanel");
-    if (s.safety_number) {
-      const n = s.safety_number;
-      sp.innerHTML = `<div class="sn-grid">${esc(n.rows).replace(/\n/g, "<br>")}</div><div class="row"><div class="sn-qr">${n.qr_svg}</div><div class="stack"><span class="badge ${n.verified ? "ok" : ""}">${n.verified ? "已核验" : "尚未核验"}</span><span class="muted sm-text">请与对方通过线下或语音比对以上 60 位数字；一致后点击确认。对方密钥或设备变更会自动重置核验状态。</span><button class="btn" id="verifyBtn">我已与对方核验一致</button></div></div>`;
-      $("#verifyBtn").onclick = async () => { try { await api("/api/security/verify", {}); await refresh(); } catch (e) { toast(e.message); } };
-    } else sp.innerHTML = `<div class="muted">建立绑定后可生成安全号码</div>`;
+    letters.forEach((lt) => {
+      const card = document.createElement("article");
+      card.className = "card";
+      const h = document.createElement("h3");
+      h.textContent = lt.title || "无题书信";
+      card.appendChild(h);
 
-    $("#devicesList").innerHTML = (s.devices || []).map((d) => `<div class="device-row"><div><div>${esc(d.device_label)} ${d.device_id === s.identity.device_id ? "<span class='badge ok'>本机</span>" : ""}</div><div class="mono muted">${esc(d.device_id)}</div></div><div>${d.status === "active" ? `<span class="badge ok">active</span>` : `<span class="badge bad">revoked</span>`} ${d.status === "active" && d.device_id !== s.identity.device_id ? `<button class="btn danger sm" data-revoke="${esc(d.device_id)}">撤销</button>` : ""}</div></div>`).join("");
-    $$("[data-revoke]").forEach((x) => x.onclick = async () => { if (confirm("撤销该设备？它将立即无法收发。")) { try { await api("/api/devices/revoke", { target_device_id: x.dataset.revoke }); await refresh(); } catch (e) { toast(e.message); } } });
+      const meta = document.createElement("p");
+      meta.className = "muted";
+      meta.textContent =
+        (lt.sender_name || lt.sender_vid) +
+        " · " +
+        fmtTime(lt.sent_at || lt.created_at) +
+        (lt.deliver_at ? " · 未来送达：" + fmtTime(lt.deliver_at) : "") +
+        " · Powered by V-Mail Private";
+      card.appendChild(meta);
 
-    const p = s.app.security_posture;
-    $("#postureList").innerHTML = [
-      ["ok", "服务器不持有任何解密密钥，只存密文信封与密文附件"],
-      ["ok", "Signal X3DH + Double Ratchet，前向保密与密钥轮换，AES-256-GCM 绑定完整头部与关系标识"],
-      ["no", "服务器仍可观察：V-ID、设备、绑定对与时间、消息时间戳与密文大小、网络来源与轮询时机"],
-      ["no", `运行时：${esc(p.runtime)}（非 Veltrix Native 裸机版）`],
-      ["no", `hardware_hsm=${p.hardware_hsm} · independent_audit=${esc(p.independent_audit)} · production_clearance=${p.production_clearance}`],
-      ["no", "唯一绑定以 V-ID 为单位，无法阻止同一个人注册多个账号"],
-      ["no", `时间胶囊：${esc(p.time_capsule_mode)}，不是密码学时间锁`],
-      ["no", "未经独立安全审计，不宣称绝对安全"],
-    ].map(([c, t]) => `<li class="${c}">${t}</li>`).join("");
+      const body = document.createElement("p");
+      body.style.whiteSpace = "pre-wrap";
+      body.textContent = lt.locked_until_delivery
+        ? "此未来书信将在 " + fmtTime(lt.deliver_at) + " 开启（定时投递，非密码学时间锁）。"
+        : lt.body || "";
+      card.appendChild(body);
+      list.appendChild(card);
+    });
+
+    capsules.forEach((cap) => {
+      const card = document.createElement("article");
+      card.className = "card";
+      const h = document.createElement("h3");
+      h.textContent = "⏳ 未来书信 · " + (cap.title || "时间胶囊");
+      card.appendChild(h);
+      const body = document.createElement("p");
+      body.textContent = cap.locked ? "预计开启时间：" + fmtTime(cap.unlock_at) : cap.message || "";
+      card.appendChild(body);
+      list.appendChild(card);
+    });
   }
-  function renderQuiet() {
-    const p = state.quiet_prefs;
-    $("#prefReadReceipts").checked = p.read_receipts_enabled; $("#prefPresence").checked = p.presence_opt_in; $("#prefQuietMode").checked = p.quiet_mode;
-    $("#prefReducedMotion").checked = p.reduced_motion; $("#prefHighContrast").checked = p.high_contrast;
-    $("#themeGrid").innerHTML = Object.values(state.themes).map((t) => { const c = t[p.mode]; return `<div class="theme-tile ${t.id === p.theme ? "active" : ""}" data-theme="${t.id}"><div class="sw"><span style="background:${c.bg}"></span><span style="background:${c.gold}"></span><span style="background:${c.fg}"></span></div><div>${esc(t.name)}</div></div>`; }).join("");
-    $$(".theme-tile").forEach((x) => x.onclick = () => savePrefs({ theme: x.dataset.theme }));
+
+  function renderMemory() {
+    const elig = state && state.liber_memoriae;
+    if (elig) {
+      $("book-status-title").textContent = elig.unlocked
+        ? "已解锁 · 可生成实体纪念书（连续绑定满 " + elig.completed_natural_years + " 周年）"
+        : "距离一周年解锁还差 " + elig.days_remaining_to_first_year + " 天";
+      $("book-status-desc").textContent = elig.reason + "（个人数据导出永不受一年限制）";
+    } else {
+      $("book-status-title").textContent = "等待建立唯一连接";
+      $("book-status-desc").textContent = "连续保持同一有效绑定关系满一个自然年后解锁一键纪念书生成与印刷排版。";
+    }
+
+    const list = $("memories-list");
+    list.textContent = "";
+    const query = ($("memory-search-input").value || "").trim().toLowerCase();
+    const memories = ((state && state.memories) || []).filter((m) => {
+      if (memoryFilter === "album" && m.memory_type !== "photo") return false;
+      if (memoryFilter === "story" && m.memory_type !== "story") return false;
+      if (memoryFilter === "starred" && !m.starred) return false;
+      if (query) {
+        const hay = ((m.title || "") + " " + (m.story || "")).toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+
+    if (!memories.length) {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = "<p class='muted'>这里还没有共同回忆。点击右上角「发布回忆」，可以直接发布纯文字感想、长文故事或重要纪念日。</p>";
+      list.appendChild(card);
+      return;
+    }
+
+    memories.forEach((m) => {
+      const card = document.createElement("article");
+      card.className = "card";
+      const top = document.createElement("div");
+      top.className = "kv-row";
+      const h = document.createElement("h3");
+      h.style.margin = "0";
+      h.textContent = m.title || "无题回忆";
+      const starBtn = document.createElement("button");
+      starBtn.className = "text-btn";
+      starBtn.textContent = m.starred ? "★ 已收藏" : "☆ 收藏";
+      starBtn.onclick = async () => {
+        await apiPost("/api/constellation/toggle", { memory_id: m.memory_id, starred: !m.starred });
+        await refreshState();
+      };
+      top.appendChild(h);
+      top.appendChild(starBtn);
+      card.appendChild(top);
+
+      const meta = document.createElement("p");
+      meta.className = "muted";
+      meta.textContent = (m.sender_name || m.sender_vid) + " · " + (m.memory_date || fmtTime(m.created_at)) + " · " + m.memory_type;
+      card.appendChild(meta);
+
+      const body = document.createElement("p");
+      body.style.whiteSpace = "pre-wrap";
+      body.textContent = m.story || "";
+      card.appendChild(body);
+      list.appendChild(card);
+    });
   }
-  async function savePrefs(u) { try { await api("/api/prefs", u); await refresh(); } catch (e) { toast(e.message); } }
 
-  async function refresh() { try { state = await api("/api/state"); render(); } catch (e) { toast(e.message); } }
+  function renderMe() {
+    if (!state) return;
+    const id = state.identity || {};
+    $("me-identity-line").textContent = (id.display_name || "用户") + " · " + (id.vid || "");
 
-  $$(".nav-btn").forEach((b) => b.onclick = () => { $$(".nav-btn").forEach((x) => x.classList.remove("active")); b.classList.add("active"); $$(".panel").forEach((p) => p.classList.remove("active")); $("#tab-" + b.dataset.tab).classList.add("active"); });
-  $("#syncNowBtn").onclick = refresh;
-  $("#msgForm").onsubmit = async (e) => { e.preventDefault(); const t = $("#msgInput").value.trim(); if (!t) return; try { await api("/api/messages/text", { text: t, reply_to: replyTo }); $("#msgInput").value = ""; clearReply(); await refresh(); } catch (x) { toast(x.message); } };
-  $("#attFileInput").onchange = async (e) => {
-    const f = e.target.files[0]; if (!f) return; if (f.size > 10 * 1024 * 1024) { toast("附件上限 10 MiB"); return; }
-    const buf = new Uint8Array(await f.arrayBuffer()); let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-    const kind = f.type.startsWith("image/") ? "image" : f.type.startsWith("audio/") ? "voice" : "file";
-    try { await api("/api/messages/attachment", { data_b64: btoa(bin), filename: f.name, mime_type: f.type || "application/octet-stream", kind, reply_to: replyTo }); clearReply(); await refresh(); } catch (x) { toast(x.message); } e.target.value = "";
-  };
-  $("#localSearchBtn").onclick = async () => { const q = $("#localSearchInput").value.trim(); if (!q) return; try { const r = await api("/api/search?q=" + encodeURIComponent(q)); searchActive = true; $("#clearSearchBtn").classList.remove("hidden"); renderMessages(r.results); } catch (x) { toast(x.message); } };
-  $("#clearSearchBtn").onclick = () => { searchActive = false; $("#clearSearchBtn").classList.add("hidden"); $("#localSearchInput").value = ""; renderMessages(state.messages); };
+    const bs = state.binding_status || {};
+    const bound = Boolean(bs.bound);
+    const summary = $("me-binding-summary");
+    summary.textContent = "";
 
-  const cv = $("#handwritingCanvas"), cx = cv.getContext("2d"); let drawing = false, strokes = [], cur = [];
-  cx.lineWidth = 2; cx.lineCap = "round"; cx.strokeStyle = "#181715";
-  const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
-  cv.onpointerdown = (e) => { drawing = true; cur = [pos(e)]; cx.beginPath(); cx.moveTo(...cur[0]); };
-  cv.onpointermove = (e) => { if (!drawing) return; const p = pos(e); cur.push(p); cx.lineTo(...p); cx.stroke(); };
-  window.addEventListener("pointerup", () => { if (drawing) { drawing = false; if (cur.length > 1) strokes.push(cur); cur = []; } });
-  $("#clearCanvasBtn").onclick = () => { cx.clearRect(0, 0, cv.width, cv.height); strokes = []; };
-  const strokesToSvg = () => strokes.length ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${cv.width} ${cv.height}" width="${cv.width}" height="${cv.height}"><rect width="100%" height="100%" fill="#F5F1E8"/>${strokes.map((s) => `<polyline fill="none" stroke="#181715" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${s.map((p) => p.map((n) => n.toFixed(1)).join(",")).join(" ")}"/>`).join("")}</svg>` : null;
+    const addKv = (k, v) => {
+      const row = document.createElement("div");
+      row.className = "kv-row";
+      const s1 = document.createElement("span");
+      s1.textContent = k;
+      const s2 = document.createElement("span");
+      s2.textContent = v;
+      row.appendChild(s1);
+      row.appendChild(s2);
+      summary.appendChild(row);
+    };
 
-  $("#letterForm").onsubmit = async (e) => { e.preventDefault(); try { await api("/api/letters", { title: $("#letterTitle").value, body: $("#letterBody").value, stationery: $("#letterStationery").value, deliver_at: $("#letterDeliverAt").value.trim() || null, handwriting_svg: strokesToSvg() }); e.target.reset(); $("#clearCanvasBtn").click(); await refresh(); } catch (x) { toast(x.message); } };
-  $("#memoryForm").onsubmit = async (e) => { e.preventDefault(); try { await api("/api/memories", { title: $("#memoryTitle").value, story: $("#memoryStory").value, memory_type: $("#memoryType").value, memory_date: $("#memoryDate").value || null, starred: $("#memoryStarred").checked }); e.target.reset(); await refresh(); } catch (x) { toast(x.message); } };
-  $("#capsuleForm").onsubmit = async (e) => { e.preventDefault(); try { await api("/api/capsules", { title: $("#capsuleTitle").value, message: $("#capsuleMsg").value, unlock_at: $("#capsuleUnlockAt").value.trim() }); e.target.reset(); await refresh(); } catch (x) { toast(x.message); } };
-  $("#prefReadReceipts").onchange = (e) => savePrefs({ read_receipts_enabled: e.target.checked });
-  $("#prefPresence").onchange = (e) => savePrefs({ presence_opt_in: e.target.checked });
-  $("#prefQuietMode").onchange = (e) => savePrefs({ quiet_mode: e.target.checked });
-  $("#prefReducedMotion").onchange = (e) => savePrefs({ reduced_motion: e.target.checked });
-  $("#prefHighContrast").onchange = (e) => savePrefs({ high_contrast: e.target.checked });
-  $("#modeDarkBtn").onclick = () => savePrefs({ mode: "dark" });
-  $("#modeLightBtn").onclick = () => savePrefs({ mode: "light" });
-  $("#exportBackupBtn").onclick = async () => {
-    const pw = $("#backupPass").value; if (pw.length < 8) { toast("备份口令至少 8 位"); return; }
-    try { const r = await api("/api/backup/export", { passphrase: pw }); const blob = new Blob([Uint8Array.from(atob(r.bundle_b64), (c) => c.charCodeAt(0))], { type: "application/octet-stream" }); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "aurum-iv-backup.aivbak"; a.click(); $("#backupStatus").textContent = `已导出 ${r.bytes} 字节（Scrypt + AES-256-GCM）`; $("#backupPass").value = ""; } catch (x) { toast(x.message); }
-  };
+    if (bound && bs.binding) {
+      addKv("绑定状态", "已建立唯一连接");
+      addKv("连接对象", bs.binding.peer_display_name || bs.binding.peer_vid);
+      if (state.aurum_domain) {
+        addKv("VOS 私有域", state.aurum_domain.vos_private_uri);
+        addKv("私人书信地址", state.aurum_domain.my_vmail_address);
+        addKv("公网域名状态", state.aurum_domain.public_dns_deployed ? state.aurum_domain.public_subdomain_preview : "本地私有模式（未部署公网 DNS）");
+      }
+    } else {
+      addKv("绑定状态", "未绑定");
+      addKv("规则", "同一时间仅允许 1 位有效连接对象");
+    }
 
-  refresh();
-  // Quiet by design: slow, visible-tab-only polling; no push notifications, no badges.
-  setInterval(() => { if (!document.hidden && !searchActive) refresh(); }, 8000);
+    $("me-bind-controls").classList.toggle("hidden", bound);
+    $("me-unbind-box").classList.toggle("hidden", !bound);
+
+    // Pending creator confirmation
+    const pendBox = $("pending-confirm-box");
+    pendBox.textContent = "";
+    const pending = (bs.pending_invites || []).filter((inv) => inv.status === "pending_creator_confirm");
+    pendBox.classList.toggle("hidden", !pending.length);
+    pending.forEach((inv) => {
+      const btn = document.createElement("button");
+      btn.className = "gold-btn";
+      btn.textContent = "双方确认绑定：" + (inv.invitee_vid || inv.invite_id);
+      btn.onclick = async () => {
+        await apiPost("/api/binding/confirm", { invite_id: inv.invite_id, expected_invitee_vid: inv.invitee_vid });
+        toast("唯一连接已正式建立");
+        await refreshState();
+        switchTab("chat");
+      };
+      pendBox.appendChild(btn);
+    });
+
+    // Safety number
+    const sn = state.safety_number;
+    const snBox = $("me-safety-box");
+    const btnVerify = $("btn-verify-safety");
+    if (sn && sn.digits) {
+      snBox.textContent = "安全号码：" + sn.digits + (sn.verified ? "（已验证）" : "（待核对）");
+      btnVerify.classList.toggle("hidden", Boolean(sn.verified));
+    } else {
+      snBox.textContent = "建立绑定后显示双方安全号码。";
+      btnVerify.classList.add("hidden");
+    }
+
+    // Devices
+    const devList = $("me-devices-list");
+    devList.textContent = "";
+    (state.devices || []).forEach((d) => {
+      const row = document.createElement("div");
+      row.className = "kv-row";
+      const lbl = document.createElement("span");
+      lbl.textContent = (d.device_label || d.device_id) + " (" + d.status + ")";
+      row.appendChild(lbl);
+      if (d.status === "active" && d.device_id !== id.device_id) {
+        const rev = document.createElement("button");
+        rev.className = "text-btn";
+        rev.textContent = "撤销设备";
+        rev.onclick = async () => {
+          await apiPost("/api/devices/revoke", { target_device_id: d.device_id });
+          toast("设备已撤销");
+          await refreshState();
+        };
+        row.appendChild(rev);
+      }
+      devList.appendChild(row);
+    });
+
+    // Prefs
+    const prefs = state.quiet_prefs || {};
+    $("pref-quiet-mode").checked = Boolean(prefs.quiet_mode);
+    $("pref-read-receipts").checked = Boolean(prefs.read_receipts_enabled);
+    $("pref-high-contrast").checked = Boolean(prefs.high_contrast);
+    document.documentElement.dataset.mode = prefs.mode === "light" ? "light" : "dark";
+    document.documentElement.dataset.contrast = prefs.high_contrast ? "high" : "normal";
+
+    // Advanced diagnostics (only inside collapsed <details>)
+    $("diag-json").textContent = JSON.stringify(
+      {
+        version: state.app && state.app.version,
+        security_posture: state.app && state.app.security_posture,
+        sdk_status: state.sdk_status,
+      },
+      null,
+      2
+    );
+  }
+
+  function renderAll() {
+    const alerts = (state && state.security_alerts) || [];
+    const unack = alerts.filter((a) => !a.acknowledged && (a.severity === "critical" || a.severity === "high" || a.severity === "warning"));
+    const banner = $("alert-banner");
+    if (unack.length) {
+      const a = unack[0];
+      const msg =
+        typeof a.detail === "string"
+          ? a.detail
+          : (a.detail && (a.detail.message || a.detail.reason || a.detail.code)) || a.alert_type || a.type || "检测到安全事件";
+      banner.textContent = "安全提示：" + msg;
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+    renderChat();
+    renderLetters();
+    renderMemory();
+    renderMe();
+  }
+
+  async function refreshState() {
+    try {
+      state = await apiGet("/api/state");
+      renderAll();
+    } catch (err) {
+      toast("同步失败：" + err.message);
+    }
+  }
+
+  function wireEvents() {
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    // Keyboard shortcuts: Cmd/Ctrl + 1..4
+    window.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && ["1", "2", "3", "4"].includes(e.key)) {
+        e.preventDefault();
+        switchTab(["chat", "letters", "memory", "me"][Number(e.key) - 1]);
+      }
+    });
+
+    $("btn-goto-bind").addEventListener("click", () => switchTab("me"));
+    $("btn-sync").addEventListener("click", async () => {
+      await refreshState();
+      toast("已同步");
+    });
+
+    $("btn-theme-toggle").addEventListener("click", async () => {
+      const nextMode = document.documentElement.dataset.mode === "light" ? "dark" : "light";
+      document.documentElement.dataset.mode = nextMode;
+      try {
+        await apiPost("/api/prefs", { mode: nextMode });
+      } catch (_) {}
+    });
+
+    $("chat-search-input").addEventListener("input", renderChat);
+    $("memory-search-input").addEventListener("input", renderMemory);
+
+    $("btn-cancel-reply").addEventListener("click", () => {
+      replyToMsgId = null;
+      $("reply-bar").classList.add("hidden");
+    });
+
+    $("chat-compose-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = $("chat-input");
+      const text = input.value.trim();
+      if (!text) return;
+      try {
+        await apiPost("/api/messages/text", { text, reply_to: replyToMsgId });
+        input.value = "";
+        replyToMsgId = null;
+        $("reply-bar").classList.add("hidden");
+        await refreshState();
+      } catch (err) {
+        toast("发送失败：" + err.message);
+      }
+    });
+
+    $("chat-file-input").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const b64 = String(reader.result).split(",")[1] || "";
+          const kind = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "voice" : "file";
+          await apiPost("/api/messages/attachment", {
+            filename: file.name,
+            mime_type: file.type || "application/octet-stream",
+            kind,
+            data_b64: b64,
+          });
+          toast("加密附件已发送");
+          await refreshState();
+        } catch (err) {
+          toast("附件发送失败：" + err.message);
+        }
+      };
+      reader.readAsDataURL(file);
+      e.target.value = "";
+    });
+
+    // Letters
+    $("btn-open-letter-composer").addEventListener("click", () => $("letter-composer").classList.toggle("hidden"));
+    $("btn-cancel-letter").addEventListener("click", () => $("letter-composer").classList.add("hidden"));
+    $("btn-send-letter").addEventListener("click", async () => {
+      try {
+        const dtVal = $("letter-deliver-at").value;
+        await apiPost("/api/letters", {
+          title: $("letter-title").value,
+          body: $("letter-body").value,
+          stationery: $("letter-stationery").value,
+          deliver_at: dtVal ? new Date(dtVal).toISOString() : null,
+        });
+        $("letter-title").value = "";
+        $("letter-body").value = "";
+        $("letter-deliver-at").value = "";
+        $("letter-composer").classList.add("hidden");
+        toast("私人书信已通过 V-Mail Private 加密寄出");
+        await refreshState();
+      } catch (err) {
+        toast("寄信失败：" + err.message);
+      }
+    });
+
+    // Memory
+    document.querySelectorAll(".chip").forEach((ch) => {
+      ch.addEventListener("click", () => {
+        memoryFilter = ch.dataset.mfilter;
+        document.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === ch));
+        renderMemory();
+      });
+    });
+    $("btn-open-memory-composer").addEventListener("click", () => $("memory-composer").classList.toggle("hidden"));
+    $("btn-cancel-memory").addEventListener("click", () => $("memory-composer").classList.add("hidden"));
+    $("btn-publish-memory").addEventListener("click", async () => {
+      try {
+        await apiPost("/api/memories", {
+          title: $("memory-title").value,
+          story: $("memory-story").value,
+          memory_type: $("memory-type").value,
+          memory_date: $("memory-date").value || null,
+          starred: false,
+        });
+        $("memory-title").value = "";
+        $("memory-story").value = "";
+        $("memory-composer").classList.add("hidden");
+        toast("已发布至 Memory");
+        await refreshState();
+      } catch (err) {
+        toast("发布失败：" + err.message);
+      }
+    });
+    $("btn-export-personal").addEventListener("click", async () => {
+      try {
+        const data = await apiPost("/api/export/personal", {});
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "aurum-iv-personal-export.json";
+        a.click();
+        URL.revokeObjectURL(url);
+        toast("已导出个人数据（不受一年限制）");
+      } catch (err) {
+        toast("导出失败：" + err.message);
+      }
+    });
+
+    // Me — binding, safety, prefs, backup
+    $("btn-create-invite").addEventListener("click", async () => {
+      try {
+        const inv = await apiPost("/api/binding/invite", { ttl_hours: 24 });
+        const box = $("invite-output");
+        box.textContent = "邀请码：" + inv.invite_code + "  |  一次性令牌：" + inv.invite_token;
+        box.classList.remove("hidden");
+        toast("已生成一次性绑定邀请");
+        await refreshState();
+      } catch (err) {
+        toast("生成邀请失败：" + err.message);
+      }
+    });
+    $("btn-accept-invite").addEventListener("click", async () => {
+      try {
+        await apiPost("/api/binding/accept", {
+          invite_code: $("accept-code").value.trim(),
+          invite_token: $("accept-token").value.trim(),
+        });
+        toast("已接受邀请，等待发起方最终确认");
+        await refreshState();
+      } catch (err) {
+        toast("接受邀请失败：" + err.message);
+      }
+    });
+    $("btn-unbind").addEventListener("click", async () => {
+      if (!window.confirm("确认单方解除当前绑定？解除后将立即停止新消息、撤销专属域名并取消未送达的未来书信。")) return;
+      try {
+        await apiPost("/api/binding/unbind", {});
+        toast("已安全解除绑定");
+        await refreshState();
+      } catch (err) {
+        toast("解绑失败：" + err.message);
+      }
+    });
+    $("btn-verify-safety").addEventListener("click", async () => {
+      await apiPost("/api/security/verify", {});
+      toast("已标记安全号码已核对");
+      await refreshState();
+    });
+    const savePrefs = async () => {
+      await apiPost("/api/prefs", {
+        quiet_mode: $("pref-quiet-mode").checked,
+        read_receipts_enabled: $("pref-read-receipts").checked,
+        high_contrast: $("pref-high-contrast").checked,
+      });
+      await refreshState();
+    };
+    $("pref-quiet-mode").addEventListener("change", savePrefs);
+    $("pref-read-receipts").addEventListener("change", savePrefs);
+    $("pref-high-contrast").addEventListener("change", savePrefs);
+    $("btn-export-backup").addEventListener("click", async () => {
+      const pw = $("backup-passphrase").value;
+      if (!pw || pw.length < 8) {
+        toast("请设置至少 8 位备份密码");
+        return;
+      }
+      try {
+        const res = await apiPost("/api/backup/export", { passphrase: pw });
+        toast("已生成加密备份（" + res.bytes + " 字节）");
+      } catch (err) {
+        toast("备份失败：" + err.message);
+      }
+    });
+  }
+
+  wireEvents();
+  refreshState();
 })();

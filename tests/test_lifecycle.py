@@ -26,11 +26,16 @@ class UnbindTests(RelayTestCase):
         a.send_attachment(b"blob" * 100, filename="f.bin", mime_type="application/octet-stream", kind="file")
         att = [m for m in a.list_messages() if m.get("attachment")][0]["attachment"]
         a.send_text("undelivered at unbind time")
-        # Capture a perfectly valid envelope from B's session BEFORE unbinding.
-        from aurum_iv.crypto import DoubleRatchetSession
+        # Capture a perfectly valid envelope from B's session BEFORE unbinding (Olm or legacy).
+        from aurum_iv.crypto import DoubleRatchetSession, OlmRatchetSession
 
-        sess = DoubleRatchetSession.from_dict(b.store.load_ratchet(rel, a.device_keys.device_id))
-        stale_env = sess.encrypt(b'{"kind":"text","text":"late"}', msg_id="msg_stale_after_unbind")
+        raw_state = b.store.load_ratchet(rel, a.device_keys.device_id)
+        if raw_state.get("backend") == "olm":
+            olm_sess = OlmRatchetSession.from_dict(raw_state, b._olm_bridge)
+            stale_env = olm_sess.encrypt(b'{"kind":"text","text":"late"}', msg_id="msg_stale_after_unbind")
+        else:
+            sess = DoubleRatchetSession.from_dict(raw_state)
+            stale_env = sess.encrypt(b'{"kind":"text","text":"late"}', msg_id="msg_stale_after_unbind")
 
         res = a.unbind()  # only ONE side acts
         self.assertEqual(res["relationship_id"], rel)
@@ -87,8 +92,12 @@ class UnbindTests(RelayTestCase):
         a.sync()
         self.assertEqual([m["text"] for m in a.list_messages(new)], ["new chapter"])
         new_ratchet = b.store.load_ratchet(new, a.device_keys.device_id)
-        self.assertNotEqual(new_ratchet["rk"], old_ratchet["rk"])
-        self.assertNotEqual(new_ratchet["dhs_pub"], old_ratchet["dhs_pub"])
+        if "rk" in new_ratchet and "rk" in old_ratchet:
+            self.assertNotEqual(new_ratchet["rk"], old_ratchet["rk"])
+            self.assertNotEqual(new_ratchet["dhs_pub"], old_ratchet["dhs_pub"])
+        else:
+            self.assertNotEqual(new_ratchet, old_ratchet)
+            self.assertNotEqual(new_ratchet.get("relationship_id"), old_ratchet.get("relationship_id"))
         # Old and new constellation identities differ.
         self.assertNotEqual(b.get_constellation(old)["catalog_code"], b.get_constellation(new)["catalog_code"])
 

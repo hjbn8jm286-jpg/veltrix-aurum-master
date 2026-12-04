@@ -197,6 +197,35 @@ class _ClientUIHandler(BaseHTTPRequestHandler):
             if path == "/api/messages/text":
                 self._send_json(200, self.client.send_text(data["text"], reply_to=data.get("reply_to")))
                 return
+            if path == "/api/messages/edit":
+                self._send_json(200, self.client.edit_message(data["msg_id"], data["text"]))
+                return
+            if path == "/api/messages/recall":
+                self._send_json(200, self.client.recall_message(data["msg_id"]))
+                return
+            if path == "/api/messages/favorite":
+                self._send_json(200, self.client.favorite_message(data["msg_id"], bool(data.get("favorited", True))))
+                return
+            if path == "/api/messages/react":
+                self._send_json(200, self.client.react_message(data["msg_id"], data["emoji"]))
+                return
+            if path == "/api/messages/delete":
+                self._send_json(200, {"ok": self.client.delete_local_message(data["msg_id"])})
+                return
+            if path == "/api/export/personal":
+                rel_id = self.client._current_rel_id()
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "restricted_by_one_year_book_gate": False,
+                        "relationship_id": rel_id,
+                        "messages": self.client.list_messages(rel_id) if rel_id else [],
+                        "letters": self.client.list_letters(rel_id) if rel_id else [],
+                        "memories": self.client.list_memories(rel_id) if rel_id else [],
+                    },
+                )
+                return
             if path == "/api/messages/attachment":
                 raw = base64.b64decode(data["data_b64"])
                 self._send_json(

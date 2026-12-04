@@ -19,3 +19,9 @@ native/crypto-core/target/
 .aurelia-data/
 
 native/bin/
+
+# Build outputs (kept locally on disk, not tracked in git)
+dist/
+native/macos/AURUMIV/.build/
+__pycache__/
+*.pyc

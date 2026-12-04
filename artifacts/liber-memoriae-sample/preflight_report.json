@@ -1,0 +1,18 @@
+{
+  "page_count": 5,
+  "page_size": "A5",
+  "trim_width_mm": 148.0,
+  "trim_height_mm": 210.0,
+  "bleed_mm": 3.0,
+  "safe_margin_mm": 15.0,
+  "gutter_mm": 18.0,
+  "spine_width_mm": 6.45,
+  "render_dpi": 300,
+  "low_resolution_warnings": [],
+  "fonts_rendered_or_embedded": true,
+  "pdfx_externally_verified": false,
+  "color_profile_note": "RGB output generated locally; apply printer-provided CMYK ICC profile and external PDF/X validator before commercial offset printing.",
+  "epub_valid": true,
+  "export_privacy_warning": "WARNING: Once exported as a standard printable PDF or EPUB, the exported file is NO LONGER protected by AURUM IV end-to-end encryption. You are responsible for safeguarding the exported files and any printed physical copies.",
+  "checked_at": "2026-12-04T09:56:51Z"
+}
