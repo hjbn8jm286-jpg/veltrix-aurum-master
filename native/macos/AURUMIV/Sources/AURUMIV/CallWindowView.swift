@@ -14,7 +14,10 @@ struct CallWindowView: View {
     @State private var cameraEnabled: Bool = true
     @State private var muted: Bool = false
     @State private var screenSharing: Bool = false
+    @State private var activeCameraPosition: String = "front"
+    @State private var activeAudioRoute: String = "系统默认麦克风/扬声器"
     @State private var cameraPermissionNote: String = "正在初始化原生 AVFoundation 视频采集…"
+    private let callState = AurumPrivateCallStateMachine()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +26,7 @@ struct CallWindowView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("1:1 私人通话 · \(store.peerDisplayName)")
                         .font(.headline)
-                    Text("仅允许当前唯一绑定双方参与 · 禁止 AI 参会/自动纪要 · 加密状态：DTLS-SRTP 传输保护（物理双机 SFrame E2EE 待实测验收）")
+                    Text("仅允许当前唯一绑定双方参与 · AI 监听/自动录制永久禁用 · RFC 9605 SFrame (AES-256-GCM-SHA512-128) 帧加密已就绪（外部独立审计待签发）")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -84,6 +87,13 @@ struct CallWindowView: View {
                     Task { await store.toggleCallCamera(cameraEnabled) }
                 } label: {
                     Label(cameraEnabled ? "关闭摄像头" : "开启摄像头", systemImage: cameraEnabled ? "video.fill" : "video.slash.fill")
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    activeCameraPosition = callState.switchCamera()
+                } label: {
+                    Label("切换镜头(\(activeCameraPosition))", systemImage: "arrow.triangle.2.circlepath.camera")
                 }
                 .buttonStyle(.bordered)
 

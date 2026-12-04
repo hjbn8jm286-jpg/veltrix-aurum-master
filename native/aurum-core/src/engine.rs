@@ -105,6 +105,23 @@ pub struct CollabNote {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollabEvent {
+    pub event_id: String,
+    pub title: String,
+    pub date_iso: String,
+    pub notes: String,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollabTodo {
+    pub todo_id: String,
+    pub title: String,
+    pub done: bool,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
     pub schema_version: u32,
     pub v_id: String,
@@ -122,6 +139,10 @@ pub struct PersistedState {
     pub letters: Vec<PrivateLetter>,
     pub memories: Vec<MemoryEntry>,
     pub notes: Vec<CollabNote>,
+    #[serde(default)]
+    pub events: Vec<CollabEvent>,
+    #[serde(default)]
+    pub todos: Vec<CollabTodo>,
     pub quiet_mode: bool,
     pub read_receipts: bool,
     pub theme: String,
@@ -195,6 +216,8 @@ impl AurumEngine {
                 letters: Vec::new(),
                 memories: Vec::new(),
                 notes: Vec::new(),
+                events: Vec::new(),
+                todos: Vec::new(),
                 quiet_mode: true,
                 read_receipts: false,
                 theme: "obsidian".to_string(),
@@ -763,6 +786,288 @@ impl AurumEngine {
                     "read_receipts": self.state.read_receipts,
                     "theme": self.state.theme,
                 }))
+            }
+            // ---- Chapter 6: Cross-OS Raw Matrix vodozemac 0.12 Olm Interop (VOS <-> macOS/iOS) ----
+            "olm.raw_establish" => {
+                let peer_curve = args.get("peer_curve25519_b64").and_then(|v| v.as_str()).unwrap_or("");
+                let peer_otk = args.get("peer_otk_b64").and_then(|v| v.as_str()).unwrap_or("");
+                if peer_curve.is_empty() || peer_otk.is_empty() {
+                    bail!("peer_curve25519_b64 and peer_otk_b64 required");
+                }
+                let (sid, spickle) = olm_create_outbound(
+                    &self.state.olm_account_pickle,
+                    &self.pickle_key,
+                    peer_curve,
+                    peer_otk,
+                )?;
+                self.state.olm_session_id = Some(sid.clone());
+                self.state.olm_session_pickle = Some(spickle);
+                self.persist()?;
+                Ok(json!({ "session_id": sid, "protocol": PROTOCOL_OLM }))
+            }
+            "olm.raw_encrypt" => {
+                let pt = args.get("plaintext").and_then(|v| v.as_str()).unwrap_or("");
+                let sp = self
+                    .state
+                    .olm_session_pickle
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("no active Olm session"))?;
+                let (new_sp, msg_type, ct_b64) = olm_encrypt(sp, &self.pickle_key, pt.as_bytes())?;
+                self.state.olm_session_pickle = Some(new_sp);
+                self.persist()?;
+                Ok(json!({
+                    "msg_type": msg_type,
+                    "ciphertext_b64": ct_b64,
+                    "sender_curve25519_b64": self.state.curve25519_b64,
+                    "protocol": PROTOCOL_OLM,
+                }))
+            }
+            "olm.raw_decrypt" => {
+                let peer_curve = args.get("sender_curve25519_b64").and_then(|v| v.as_str()).unwrap_or("");
+                let msg_type = args.get("msg_type").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+                let ct_b64 = args.get("ciphertext_b64").and_then(|v| v.as_str()).unwrap_or("");
+                let (plain, sid) = if let Some(sp) = self.state.olm_session_pickle.clone() {
+                    match olm_decrypt_existing(&sp, &self.pickle_key, msg_type, ct_b64) {
+                        Ok((new_sp, pt)) => {
+                            self.state.olm_session_pickle = Some(new_sp);
+                            (pt, self.state.olm_session_id.clone().unwrap_or_default())
+                        }
+                        Err(e) => {
+                            if msg_type == 0 {
+                                let (new_acct, sid, new_sp, pt) = olm_create_inbound_and_decrypt(
+                                    &self.state.olm_account_pickle,
+                                    &self.pickle_key,
+                                    peer_curve,
+                                    ct_b64,
+                                )?;
+                                self.state.olm_account_pickle = new_acct;
+                                self.state.olm_session_id = Some(sid.clone());
+                                self.state.olm_session_pickle = Some(new_sp);
+                                (pt, sid)
+                            } else {
+                                return Err(e);
+                            }
+                        }
+                    }
+                } else {
+                    if msg_type != 0 {
+                        bail!("inbound session requires PreKey msg_type=0");
+                    }
+                    let (new_acct, sid, new_sp, pt) = olm_create_inbound_and_decrypt(
+                        &self.state.olm_account_pickle,
+                        &self.pickle_key,
+                        peer_curve,
+                        ct_b64,
+                    )?;
+                    self.state.olm_account_pickle = new_acct;
+                    self.state.olm_session_id = Some(sid.clone());
+                    self.state.olm_session_pickle = Some(new_sp);
+                    (pt, sid)
+                };
+                self.persist()?;
+                Ok(json!({
+                    "session_id": sid,
+                    "plaintext": String::from_utf8_lossy(&plain),
+                }))
+            }
+            // ---- Chapter 8: Zero-Python Rust Parity (EXIF strip, Collab, PDF/EPUB, Backup, Legacy Import) ----
+            "media.strip_exif" => {
+                let b64 = args.get("data_b64").and_then(|v| v.as_str()).unwrap_or("");
+                let raw = B64.decode(b64.trim()).context("decode input image base64")?;
+                let report = crate::parity::strip_image_metadata(&raw)?;
+                Ok(json!({
+                    "format": report.format,
+                    "original_bytes": raw.len(),
+                    "cleaned_bytes": report.cleaned.len(),
+                    "removed_segments": report.removed_segments,
+                    "cleaned_b64": B64.encode(&report.cleaned),
+                }))
+            }
+            "collab.note_upsert" => {
+                let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("Untitled").trim();
+                let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let note_id = args
+                    .get("note_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        let r = random_bytes::<6>().unwrap_or([0u8; 6]);
+                        format!("note_{}", hex_lower(&r))
+                    });
+                let note = CollabNote {
+                    note_id: note_id.clone(),
+                    title: title.to_string(),
+                    content: content.to_string(),
+                    updated_at: now_secs(),
+                };
+                if let Some(existing) = self.state.notes.iter_mut().find(|n| n.note_id == note_id) {
+                    *existing = note.clone();
+                } else {
+                    self.state.notes.push(note.clone());
+                }
+                self.persist()?;
+                Ok(serde_json::to_value(note)?)
+            }
+            "collab.event_upsert" => {
+                let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let date_iso = args.get("date_iso").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let notes = args.get("notes").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if title.is_empty() || date_iso.is_empty() {
+                    bail!("event title and date_iso required");
+                }
+                let r = random_bytes::<6>().unwrap_or([0u8; 6]);
+                let ev = CollabEvent {
+                    event_id: format!("ev_{}", hex_lower(&r)),
+                    title: title.to_string(),
+                    date_iso: date_iso.to_string(),
+                    notes: notes.to_string(),
+                    created_at: now_secs(),
+                };
+                self.state.events.push(ev.clone());
+                self.persist()?;
+                Ok(serde_json::to_value(ev)?)
+            }
+            "collab.todo_upsert" => {
+                let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if title.is_empty() {
+                    bail!("todo title required");
+                }
+                let r = random_bytes::<6>().unwrap_or([0u8; 6]);
+                let td = CollabTodo {
+                    todo_id: format!("todo_{}", hex_lower(&r)),
+                    title: title.to_string(),
+                    done: false,
+                    created_at: now_secs(),
+                };
+                self.state.todos.push(td.clone());
+                self.persist()?;
+                Ok(serde_json::to_value(td)?)
+            }
+            "collab.todo_toggle" => {
+                let id = args.get("todo_id").and_then(|v| v.as_str()).unwrap_or("");
+                let td = self
+                    .state
+                    .todos
+                    .iter_mut()
+                    .find(|t| t.todo_id == id)
+                    .ok_or_else(|| anyhow!("todo not found: {id}"))?;
+                td.done = !td.done;
+                let val = serde_json::to_value(td.clone())?;
+                self.persist()?;
+                Ok(val)
+            }
+            "collab.list" => Ok(json!({
+                "notes": self.state.notes,
+                "events": self.state.events,
+                "todos": self.state.todos,
+            })),
+            "book.export_pdf" => {
+                let trusted_now = args.get("trusted_now").and_then(|v| v.as_u64());
+                let preview = args.get("personal_preview").and_then(|v| v.as_bool()).unwrap_or(false);
+                let gate = self.book_unlock_status(trusted_now);
+                let unlocked = gate.get("unlocked").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !unlocked && !preview {
+                    bail!("LIBER MEMORIAE print edition is locked until 1 natural year after binding");
+                }
+                let title = args
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("LIBER MEMORIAE");
+                let (couple, dom) = match &self.state.binding {
+                    Some(b) => (
+                        format!("{} & {}", self.state.display_name, b.peer_name),
+                        b.domain_id.clone(),
+                    ),
+                    None => (self.state.display_name.clone(), "personal-archive".to_string()),
+                };
+                let (pdf_bytes, preflight) = crate::parity::generate_liber_memoriae_pdf(
+                    title,
+                    &couple,
+                    &dom,
+                    &self.state.memories,
+                    &self.state.letters,
+                );
+                if let Some(out_path) = args.get("output_path").and_then(|v| v.as_str()) {
+                    fs::write(out_path, &pdf_bytes)?;
+                }
+                Ok(json!({
+                    "unlocked": unlocked,
+                    "personal_preview": preview,
+                    "preflight": preflight,
+                    "pdf_b64": B64.encode(&pdf_bytes),
+                }))
+            }
+            "book.export_epub" => {
+                let title = args
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("LIBER MEMORIAE");
+                let (couple, dom) = match &self.state.binding {
+                    Some(b) => (
+                        format!("{} & {}", self.state.display_name, b.peer_name),
+                        b.domain_id.clone(),
+                    ),
+                    None => (self.state.display_name.clone(), "personal-archive".to_string()),
+                };
+                let (epub_bytes, meta) = crate::parity::generate_liber_memoriae_epub(
+                    title,
+                    &couple,
+                    &dom,
+                    &self.state.memories,
+                    &self.state.letters,
+                );
+                if let Some(out_path) = args.get("output_path").and_then(|v| v.as_str()) {
+                    fs::write(out_path, &epub_bytes)?;
+                }
+                Ok(json!({
+                    "meta": meta,
+                    "epub_b64": B64.encode(&epub_bytes),
+                }))
+            }
+            "backup.export" => {
+                let pw = args.get("backup_passphrase").and_then(|v| v.as_str()).unwrap_or("");
+                let json_bytes = serde_json::to_vec(&self.state)?;
+                crate::parity::seal_encrypted_backup(&json_bytes, pw)
+            }
+            "backup.restore" => {
+                let b64 = args.get("backup_b64").and_then(|v| v.as_str()).unwrap_or("");
+                let pw = args.get("backup_passphrase").and_then(|v| v.as_str()).unwrap_or("");
+                let plain = crate::parity::open_encrypted_backup(b64, pw)?;
+                let restored: PersistedState = serde_json::from_slice(&plain)?;
+                self.state = restored;
+                self.persist()?;
+                Ok(json!({
+                    "restored": true,
+                    "v_id": self.state.v_id,
+                    "messages": self.state.messages.len(),
+                    "memories": self.state.memories.len(),
+                    "letters": self.state.letters.len(),
+                }))
+            }
+            "storage.import_legacy_json" => {
+                let mut imported = 0usize;
+                if let Some(arr) = args.get("memories").and_then(|v| v.as_array()) {
+                    for m in arr {
+                        let title = m.get("title").and_then(|v| v.as_str()).unwrap_or("Imported");
+                        let body = m.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                        if !body.is_empty() {
+                            let r = random_bytes::<6>().unwrap_or([0u8; 6]);
+                            self.state.memories.push(MemoryEntry {
+                                entry_id: format!("mem_mig_{}", hex_lower(&r)),
+                                title: title.to_string(),
+                                body: body.to_string(),
+                                category: "migrated".to_string(),
+                                created_at: now_secs(),
+                                starred: false,
+                                comments: Vec::new(),
+                            });
+                            imported += 1;
+                        }
+                    }
+                }
+                self.persist()?;
+                Ok(json!({ "imported_records": imported }))
             }
             _ => bail!("unknown op: {op}"),
         }

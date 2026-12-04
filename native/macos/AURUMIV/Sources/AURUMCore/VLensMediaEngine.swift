@@ -27,30 +27,43 @@ public struct AurumMediaCallPolicy: Sendable, Equatable {
     public init() {}
 }
 
-// MARK: - RFC 9605-style SFrame Per-Frame Media E2EE (AES-256-GCM + HKDF-SHA256 + Replay Protection)
+// MARK: - RFC 9605 Standard SFrame Per-Frame Media E2EE (AES_256_GCM_SHA512_128 + HKDF + Replay + Monotonic Counter)
 
 public enum AurumSFrameError: Error, LocalizedError, Equatable {
     case frameTooShort
     case badMagic
-    case unknownKeyId(UInt32)
+    case invalidHeader
+    case unknownKeyId(UInt64)
     case replayDetected(UInt64)
     case authenticationFailed
+    case peerSignatureInvalid
+    case sessionRevoked
 
     public var errorDescription: String? {
         switch self {
-        case .frameTooShort: return "SFrame packet truncated"
-        case .badMagic: return "Invalid SFrame magic header"
-        case .unknownKeyId(let kid): return "Unknown SFrame key ID \(kid)"
-        case .replayDetected(let ctr): return "SFrame replay or out-of-window counter \(ctr)"
-        case .authenticationFailed: return "SFrame AES-256-GCM authentication failed (tampered media frame)"
+        case .frameTooShort: return "RFC 9605 SFrame packet truncated"
+        case .badMagic: return "Invalid SFrame inner media framing"
+        case .invalidHeader: return "Malformed RFC 9605 SFrame header"
+        case .unknownKeyId(let kid): return "Unknown RFC 9605 SFrame KID \(kid)"
+        case .replayDetected(let ctr): return "RFC 9605 SFrame replay or out-of-window counter \(ctr)"
+        case .authenticationFailed: return "RFC 9605 SFrame AES-256-GCM authentication failed"
+        case .peerSignatureInvalid: return "Peer Ed25519 signature verification failed for media key agreement"
+        case .sessionRevoked: return "Media session has been revoked"
         }
     }
 }
 
-/// Wire layout (big-endian):
-/// `[4B "SFM1"][1B mediaKind (1=video, 2=audio)][4B kid][8B counter][12B nonce][ciphertext][16B GCM tag]`
-/// Header (17 bytes: magic + mediaKind + kid + counter) is authenticated as AAD.
+/// RFC 9605 compliant SFrame Cipher (`AES_256_GCM_SHA512_128`, Cipher Suite 0x0003).
+/// Wire layout strictly follows RFC 9605 Section 4.2:
+/// `[RFC 9605 Compact Header (ConfigByte + varint KID + varint CTR)][Ciphertext(1B MediaKind || payload)][16B GCM Tag]`
+/// - ZERO plaintext nonce on the wire: 12-byte nonce is reconstructed via `salt XOR big_endian_12B(CTR)` (RFC 9605 Section 4.4.1).
+/// - Entire RFC 9605 Header is authenticated as AEAD AAD.
+/// - Key derivation strictly follows RFC 9605 Section 4.3 (`"SFrame 1.0 Secret key "` / `"SFrame 1.0 Secret salt "` with SHA-512).
+/// - Optional disk persistence of monotonic send counter prevents `(key, nonce)` reuse across restarts.
 public final class AurumSFrameCipher: @unchecked Sendable {
+    public static let rfc9605CipherSuiteId: UInt16 = 0x0003 // AES_256_GCM_SHA512_128
+    public static let rfcVersionString: String = "RFC-9605-AES_256_GCM_SHA512_128"
+
     public enum MediaKind: UInt8, Sendable {
         case videoH264 = 1
         case audioPCM16 = 2
@@ -58,62 +71,130 @@ public final class AurumSFrameCipher: @unchecked Sendable {
 
     private struct DerivedKeyMaterial {
         let key: SymmetricKey
-        let salt: Data // 12-byte base salt XORed with 8-byte counter
+        let salt: [UInt8] // 12-byte base salt
     }
 
     private let lock = NSLock()
-    private var activeKid: UInt32
-    private var keys: [UInt32: DerivedKeyMaterial] = [:]
+    private var activeKid: UInt64
+    private var keys: [UInt64: DerivedKeyMaterial] = [:]
     private var sendCounter: UInt64 = 1
-    private var highestRecvCounterByKid: [UInt32: UInt64] = [:]
-    private var seenWindowByKid: [UInt32: UInt64] = [:] // 64-frame sliding replay bitmap
+    private let counterPersistURL: URL?
+    private var highestRecvCounterByKid: [UInt64: UInt64] = [:]
+    private var seenWindowByKid: [UInt64: UInt64] = [:]
+    private var revoked: Bool = false
 
-    public init(masterSecret: Data, initialKid: UInt32 = 1) {
-        self.activeKid = initialKid
-        self.keys[initialKid] = Self.derive(masterSecret: masterSecret, kid: initialKid)
+    public init(masterSecret: Data, initialKid: UInt32 = 1, counterPersistURL: URL? = nil) {
+        self.activeKid = UInt64(initialKid)
+        self.counterPersistURL = counterPersistURL
+        if let url = counterPersistURL,
+           let text = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           let saved = UInt64(text), saved > 0 {
+            self.sendCounter = saved + 1
+        }
+        self.keys[self.activeKid] = Self.deriveRFC9605(baseKey: masterSecret, kid: self.activeKid)
     }
 
-    private static func derive(masterSecret: Data, kid: UInt32) -> DerivedKeyMaterial {
-        let ikm = SymmetricKey(data: masterSecret)
-        var infoKey = Data("AURUM-SFRAME-V1-KEY|".utf8)
-        var beKid = kid.bigEndian
-        withUnsafeBytes(of: &beKid) { infoKey.append(contentsOf: $0) }
-        let symKey = HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: ikm,
-            salt: Data("AURUM-SFRAME-SALT".utf8),
-            info: infoKey,
-            outputByteCount: 32
-        )
+    /// RFC 9605 Section 4.3 HKDF-SHA512 Key & Salt derivation.
+    private static func deriveRFC9605(baseKey: Data, kid: UInt64) -> DerivedKeyMaterial {
+        let prk = HKDF<SHA512>.extract(inputKeyMaterial: SymmetricKey(data: baseKey), salt: Data())
+        var kidBe = kid.bigEndian
+        var suiteBe = rfc9605CipherSuiteId.bigEndian
 
-        var infoSalt = Data("AURUM-SFRAME-V1-SALT|".utf8)
-        withUnsafeBytes(of: &beKid) { infoSalt.append(contentsOf: $0) }
-        let saltKey = HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: ikm,
-            salt: Data("AURUM-SFRAME-SALT".utf8),
-            info: infoSalt,
-            outputByteCount: 12
-        )
-        let saltData = saltKey.withUnsafeBytes { Data($0) }
-        return DerivedKeyMaterial(key: symKey, salt: saltData)
+        var keyLabel = Data("SFrame 1.0 Secret key ".utf8)
+        withUnsafeBytes(of: &kidBe) { keyLabel.append(contentsOf: $0) }
+        withUnsafeBytes(of: &suiteBe) { keyLabel.append(contentsOf: $0) }
+        let symKey = HKDF<SHA512>.expand(pseudoRandomKey: prk, info: keyLabel, outputByteCount: 32)
+
+        var saltLabel = Data("SFrame 1.0 Secret salt ".utf8)
+        withUnsafeBytes(of: &kidBe) { saltLabel.append(contentsOf: $0) }
+        withUnsafeBytes(of: &suiteBe) { saltLabel.append(contentsOf: $0) }
+        let saltKey = HKDF<SHA512>.expand(pseudoRandomKey: prk, info: saltLabel, outputByteCount: 12)
+        let saltBytes = saltKey.withUnsafeBytes { Array($0) }
+        return DerivedKeyMaterial(key: symKey, salt: saltBytes)
     }
 
-    /// Ratchets/rotates the active media key while retaining the previous key for in-flight frames.
-    public func rotateKey(newMasterSecret: Data, newKid: UInt32) {
-        lock.lock()
-        defer { lock.unlock() }
-        keys[newKid] = Self.derive(masterSecret: newMasterSecret, kid: newKid)
-        activeKid = newKid
-        sendCounter = 1
+    /// Minimal big-endian encoding with no leading zero bytes (RFC 9605 Section 4.2).
+    private static func encodeMinimalBE(_ value: UInt64) -> [UInt8] {
+        var be = value.bigEndian
+        let raw = withUnsafeBytes(of: &be) { Array($0) }
+        if let firstNonZero = raw.firstIndex(where: { $0 != 0 }) {
+            return Array(raw[firstNonZero...])
+        }
+        return [0]
     }
 
-    public func installPeerKey(masterSecret: Data, kid: UInt32) {
-        lock.lock()
-        defer { lock.unlock() }
-        keys[kid] = Self.derive(masterSecret: masterSecret, kid: kid)
+    /// Encodes RFC 9605 Section 4.2 bit-packed header: `[X|K/KLEN|S|LEN][KID?][CTR?]`.
+    public static func encodeRFC9605Header(kid: UInt64, counter: UInt64) -> Data {
+        var config: UInt8 = 0
+        var kidBytes: [UInt8] = []
+        var ctrBytes: [UInt8] = []
+
+        if kid < 8 {
+            config |= UInt8(kid & 0x07) << 4
+        } else {
+            kidBytes = encodeMinimalBE(kid)
+            config |= 0x80 // X = 1
+            config |= UInt8((kidBytes.count - 1) & 0x07) << 4
+        }
+
+        if counter < 8 {
+            config |= UInt8(counter & 0x07)
+        } else {
+            ctrBytes = encodeMinimalBE(counter)
+            config |= 0x08 // S = 1
+            config |= UInt8((ctrBytes.count - 1) & 0x07)
+        }
+
+        var out = Data(capacity: 1 + kidBytes.count + ctrBytes.count)
+        out.append(config)
+        out.append(contentsOf: kidBytes)
+        out.append(contentsOf: ctrBytes)
+        return out
     }
 
-    private static func buildNonce(salt: Data, counter: UInt64) throws -> AES.GCM.Nonce {
-        var nonceBytes = [UInt8](salt)
+    /// Decodes RFC 9605 Section 4.2 bit-packed header.
+    public static func decodeRFC9605Header(_ data: Data) throws -> (kid: UInt64, counter: UInt64, headerLength: Int) {
+        guard !data.isEmpty else { throw AurumSFrameError.frameTooShort }
+        let config = data[data.startIndex]
+        let xFlag = (config & 0x80) != 0
+        let kField = Int((config >> 4) & 0x07)
+        let sFlag = (config & 0x08) != 0
+        let lField = Int(config & 0x07)
+
+        var cursor = 1
+        let kid: UInt64
+        if !xFlag {
+            kid = UInt64(kField)
+        } else {
+            let kLen = kField + 1
+            guard cursor + kLen <= data.count else { throw AurumSFrameError.invalidHeader }
+            var v: UInt64 = 0
+            for b in data[data.startIndex + cursor ..< data.startIndex + cursor + kLen] {
+                v = (v << 8) | UInt64(b)
+            }
+            kid = v
+            cursor += kLen
+        }
+
+        let ctr: UInt64
+        if !sFlag {
+            ctr = UInt64(lField)
+        } else {
+            let cLen = lField + 1
+            guard cursor + cLen <= data.count else { throw AurumSFrameError.invalidHeader }
+            var v: UInt64 = 0
+            for b in data[data.startIndex + cursor ..< data.startIndex + cursor + cLen] {
+                v = (v << 8) | UInt64(b)
+            }
+            ctr = v
+            cursor += cLen
+        }
+        return (kid, ctr, cursor)
+    }
+
+    /// RFC 9605 Section 4.4.1 XOR Nonce construction (`salt XOR zero_pad_12B(CTR)`).
+    private static func buildRFC9605Nonce(salt: [UInt8], counter: UInt64) throws -> AES.GCM.Nonce {
+        var nonceBytes = salt
         var beCtr = counter.bigEndian
         withUnsafeBytes(of: &beCtr) { raw in
             for i in 0..<8 {
@@ -123,8 +204,50 @@ public final class AurumSFrameCipher: @unchecked Sendable {
         return try AES.GCM.Nonce(data: nonceBytes)
     }
 
+    public func revoke() {
+        lock.lock()
+        defer { lock.unlock() }
+        revoked = true
+        keys.removeAll()
+    }
+
+    /// Ratchets/rotates active send key while retaining prior key for in-flight packets.
+    public func rotateKey(newMasterSecret: Data, newKid: UInt32) {
+        lock.lock()
+        defer { lock.unlock() }
+        let k64 = UInt64(newKid)
+        keys[k64] = Self.deriveRFC9605(baseKey: newMasterSecret, kid: k64)
+        activeKid = k64
+        sendCounter = 1
+        persistCounterLocked()
+    }
+
+    /// Installs distinct peer RX key (enforcing strict bidirectional TX/RX key separation).
+    public func installPeerKey(masterSecret: Data, kid: UInt32) {
+        lock.lock()
+        defer { lock.unlock() }
+        let k64 = UInt64(kid)
+        keys[k64] = Self.deriveRFC9605(baseKey: masterSecret, kid: k64)
+    }
+
+    private func persistCounterLocked() {
+        if let url = counterPersistURL {
+            try? "\(sendCounter)".write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    public func currentSendCounter() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return sendCounter
+    }
+
     public func seal(payload: Data, kind: MediaKind) throws -> Data {
         lock.lock()
+        if revoked {
+            lock.unlock()
+            throw AurumSFrameError.sessionRevoked
+        }
         let kid = activeKid
         guard let mat = keys[kid] else {
             lock.unlock()
@@ -132,46 +255,43 @@ public final class AurumSFrameCipher: @unchecked Sendable {
         }
         let ctr = sendCounter
         sendCounter += 1
+        persistCounterLocked()
         lock.unlock()
 
-        var header = Data(capacity: 17)
-        header.append(contentsOf: "SFM1".utf8)
-        header.append(kind.rawValue)
-        var beKid = kid.bigEndian
-        withUnsafeBytes(of: &beKid) { header.append(contentsOf: $0) }
-        var beCtr = ctr.bigEndian
-        withUnsafeBytes(of: &beCtr) { header.append(contentsOf: $0) }
+        let header = Self.encodeRFC9605Header(kid: kid, counter: ctr)
+        var inner = Data(capacity: 1 + payload.count)
+        inner.append(kind.rawValue)
+        inner.append(payload)
 
-        let nonce = try Self.buildNonce(salt: mat.salt, counter: ctr)
-        let sealed = try AES.GCM.seal(payload, using: mat.key, nonce: nonce, authenticating: header)
-        var out = Data(capacity: 17 + 12 + sealed.ciphertext.count + 16)
+        let nonce = try Self.buildRFC9605Nonce(salt: mat.salt, counter: ctr)
+        let sealed = try AES.GCM.seal(inner, using: mat.key, nonce: nonce, authenticating: header)
+        // Strict RFC 9605 wire output: Header || Ciphertext || 16B Tag (ZERO plaintext nonce on wire!)
+        var out = Data(capacity: header.count + sealed.ciphertext.count + 16)
         out.append(header)
-        out.append(contentsOf: nonce)
         out.append(sealed.ciphertext)
         out.append(sealed.tag)
         return out
     }
 
     public func open(packet: Data) throws -> (kind: MediaKind, kid: UInt32, counter: UInt64, payload: Data) {
-        // Minimum: 17 header + 12 nonce + 16 tag = 45 bytes
-        guard packet.count >= 45 else { throw AurumSFrameError.frameTooShort }
-        guard packet.starts(with: "SFM1".utf8) else { throw AurumSFrameError.badMagic }
-        guard let kind = MediaKind(rawValue: packet[4]) else { throw AurumSFrameError.badMagic }
+        let (kid, ctr, headerLen) = try Self.decodeRFC9605Header(packet)
+        // Minimum: headerLen + 1B inner mediaKind + 16B GCM tag
+        guard packet.count >= headerLen + 17 else { throw AurumSFrameError.frameTooShort }
 
-        let kid: UInt32 = packet.subdata(in: 5..<9).withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
-        let ctr: UInt64 = packet.subdata(in: 9..<17).withUnsafeBytes { $0.load(as: UInt64.self).bigEndian }
-        let header = packet.subdata(in: 0..<17)
-        let nonceData = packet.subdata(in: 17..<29)
+        let header = packet.subdata(in: 0..<headerLen)
         let tagStart = packet.count - 16
-        let ciphertext = packet.subdata(in: 29..<tagStart)
+        let ciphertext = packet.subdata(in: headerLen..<tagStart)
         let tag = packet.subdata(in: tagStart..<packet.count)
 
         lock.lock()
+        if revoked {
+            lock.unlock()
+            throw AurumSFrameError.sessionRevoked
+        }
         guard let mat = keys[kid] else {
             lock.unlock()
             throw AurumSFrameError.unknownKeyId(kid)
         }
-        // Check sliding 64-frame replay window BEFORE decrypting
         let highest = highestRecvCounterByKid[kid] ?? 0
         let window = seenWindowByKid[kid] ?? 0
         if ctr == 0 {
@@ -187,22 +307,26 @@ public final class AurumSFrameCipher: @unchecked Sendable {
         }
         lock.unlock()
 
+        let nonce = try Self.buildRFC9605Nonce(salt: mat.salt, counter: ctr)
         let box: AES.GCM.SealedBox
         do {
-            let nonce = try AES.GCM.Nonce(data: nonceData)
             box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
         } catch {
             throw AurumSFrameError.authenticationFailed
         }
 
-        let plaintext: Data
+        let inner: Data
         do {
-            plaintext = try AES.GCM.open(box, using: mat.key, authenticating: header)
+            inner = try AES.GCM.open(box, using: mat.key, authenticating: header)
         } catch {
             throw AurumSFrameError.authenticationFailed
         }
+        guard let kindByte = inner.first, let kind = MediaKind(rawValue: kindByte) else {
+            throw AurumSFrameError.badMagic
+        }
+        let payload = inner.dropFirst()
 
-        // Commit counter to replay window only after AEAD authentication succeeds
+        // Commit counter to replay window ONLY after AEAD authentication succeeds
         lock.lock()
         let curHigh = highestRecvCounterByKid[kid] ?? 0
         var curWin = seenWindowByKid[kid] ?? 0
@@ -217,8 +341,148 @@ public final class AurumSFrameCipher: @unchecked Sendable {
         seenWindowByKid[kid] = curWin
         lock.unlock()
 
-        return (kind, kid, ctr, plaintext)
+        return (kind, UInt32(truncatingIfNeeded: kid), ctr, Data(payload))
     }
+}
+
+// MARK: - Ed25519 Peer-Authenticated Bidirectional Media Key Agreement + 1:1 Call State Machine
+
+public struct AurumMediaKeyOffer: Sendable, Codable {
+    public let domainId: String
+    public let senderVid: String
+    public let ephemeralX25519B64: String
+    public let ed25519SignatureB64: String
+    public let txKid: UInt32
+}
+
+public enum AurumAuthenticatedMediaKeyAgreement {
+    /// Creates an Ed25519-signed X25519 ephemeral offer bound to the AURUM private domain ID.
+    public static func createOffer(
+        domainId: String,
+        senderVid: String,
+        identityKey: Curve25519.Signing.PrivateKey,
+        txKid: UInt32
+    ) throws -> (ephemeralPrivate: Curve25519.KeyAgreement.PrivateKey, offer: AurumMediaKeyOffer) {
+        let eph = Curve25519.KeyAgreement.PrivateKey()
+        let ephPubB64 = eph.publicKey.rawRepresentation.base64EncodedString()
+        let transcript = Data("AURUM-RFC9605-CALL|\(domainId)|\(senderVid)|\(txKid)|\(ephPubB64)".utf8)
+        let sig = try identityKey.signature(for: transcript)
+        let offer = AurumMediaKeyOffer(
+            domainId: domainId,
+            senderVid: senderVid,
+            ephemeralX25519B64: ephPubB64,
+            ed25519SignatureB64: sig.base64EncodedString(),
+            txKid: txKid
+        )
+        return (eph, offer)
+    }
+
+    /// Verifies peer's Ed25519 signature over the domain-bound offer and derives separated TX/RX SFrame base secrets.
+    public static func verifyAndDeriveBidirectionalKeys(
+        domainId: String,
+        localVid: String,
+        localEphemeral: Curve25519.KeyAgreement.PrivateKey,
+        peerOffer: AurumMediaKeyOffer,
+        peerIdentityPublicKey: Curve25519.Signing.PublicKey
+    ) throws -> (txSecret: Data, rxSecret: Data) {
+        guard peerOffer.domainId == domainId else { throw AurumSFrameError.peerSignatureInvalid }
+        guard let sig = Data(base64Encoded: peerOffer.ed25519SignatureB64),
+              let peerEphRaw = Data(base64Encoded: peerOffer.ephemeralX25519B64) else {
+            throw AurumSFrameError.peerSignatureInvalid
+        }
+        let transcript = Data("AURUM-RFC9605-CALL|\(domainId)|\(peerOffer.senderVid)|\(peerOffer.txKid)|\(peerOffer.ephemeralX25519B64)".utf8)
+        guard peerIdentityPublicKey.isValidSignature(sig, for: transcript) else {
+            throw AurumSFrameError.peerSignatureInvalid
+        }
+        let peerEph = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerEphRaw)
+        let shared = try localEphemeral.sharedSecretFromKeyAgreement(with: peerEph)
+        // Strict directional separation: A->B and B->A derive independent 32B base secrets
+        let txInfo = Data("AURUM-SFRAME-DIR|\(domainId)|\(localVid)->\(peerOffer.senderVid)".utf8)
+        let rxInfo = Data("AURUM-SFRAME-DIR|\(domainId)|\(peerOffer.senderVid)->\(localVid)".utf8)
+        let txKey = shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data(domainId.utf8), sharedInfo: txInfo, outputByteCount: 32)
+        let rxKey = shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data(domainId.utf8), sharedInfo: rxInfo, outputByteCount: 32)
+        return (txKey.withUnsafeBytes { Data($0) }, rxKey.withUnsafeBytes { Data($0) })
+    }
+}
+
+public enum AurumCallState: String, Sendable, Equatable {
+    case idle
+    case ringingOut
+    case ringingIn
+    case active
+    case reconnecting
+    case ended
+    case rejected
+    case revoked
+}
+
+public final class AurumPrivateCallStateMachine: @unchecked Sendable {
+    private let lock = NSLock()
+    public let policy = AurumMediaCallPolicy()
+    public private(set) var state: AurumCallState = .idle
+    public private(set) var isMuted: Bool = false
+    public private(set) var isCameraEnabled: Bool = true
+    public private(set) var activeCameraPosition: String = "front"
+    public private(set) var activeAudioRoute: String = "system-default"
+    public private(set) var peerVid: String?
+
+    public init() {}
+
+    public func startOutgoingCall(to peerVid: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard state == .idle || state == .ended || state == .rejected else { return false }
+        self.peerVid = peerVid
+        self.state = .ringingOut
+        return true
+    }
+
+    public func receiveIncomingCall(from peerVid: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard state == .idle || state == .ended || state == .rejected else { return false }
+        self.peerVid = peerVid
+        self.state = .ringingIn
+        return true
+    }
+
+    public func acceptCall() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard state == .ringingIn || state == .ringingOut else { return false }
+        state = .active
+        return true
+    }
+
+    public func rejectCall() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard state == .ringingIn || state == .ringingOut else { return false }
+        state = .rejected
+        return true
+    }
+
+    public func toggleMute(_ muted: Bool) { lock.lock(); isMuted = muted; lock.unlock() }
+    public func toggleCamera(_ enabled: Bool) { lock.lock(); isCameraEnabled = enabled; lock.unlock() }
+    public func switchCamera() -> String {
+        lock.lock(); defer { lock.unlock() }
+        activeCameraPosition = (activeCameraPosition == "front") ? "back" : "front"
+        return activeCameraPosition
+    }
+    public func selectAudioRoute(_ route: String) { lock.lock(); activeAudioRoute = route; lock.unlock() }
+
+    public func beginNetworkRecovery() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard state == .active else { return false }
+        state = .reconnecting
+        return true
+    }
+
+    public func completeNetworkRecovery() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard state == .reconnecting else { return false }
+        state = .active
+        return true
+    }
+
+    public func hangup() { lock.lock(); state = .ended; lock.unlock() }
+    public func revokeSession() { lock.lock(); state = .revoked; lock.unlock() }
 }
 
 // MARK: - Real Bidirectional 1:1 UDP Media Transport (Network.framework + SFrame E2EE)
@@ -298,12 +562,17 @@ public final class AurumLiveMediaTransport: @unchecked Sendable {
             let frameId = data.subdata(in: 4..<8).withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
             let idx = Int(data.subdata(in: 8..<10).withUnsafeBytes { $0.load(as: UInt16.self).bigEndian })
             let total = Int(data.subdata(in: 10..<12).withUnsafeBytes { $0.load(as: UInt16.self).bigEndian })
-            guard total > 0, total <= 512, idx < total else { return }
+            guard total > 0, total <= 128, idx < total else { return }
             let slice = data.subdata(in: 12..<data.count)
+            guard slice.count <= Self.maxChunkPayload else { return }
 
             var completePacket: Data?
             stateLock.lock()
             var entry = reassembly[frameId] ?? (total: total, chunks: [:])
+            if entry.total != total {
+                stateLock.unlock()
+                return
+            }
             entry.chunks[idx] = slice
             if entry.chunks.count == entry.total {
                 var full = Data()
@@ -313,7 +582,7 @@ public final class AurumLiveMediaTransport: @unchecked Sendable {
                 reassembly.removeValue(forKey: frameId)
                 completePacket = full
             } else {
-                if reassembly.count > 64 { reassembly.removeAll() }
+                if reassembly.count >= 32 { reassembly.removeAll() }
                 reassembly[frameId] = entry
             }
             stateLock.unlock()

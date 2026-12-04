@@ -3,6 +3,7 @@
 pub mod crypto;
 pub mod engine;
 pub mod ffi;
+pub mod parity;
 
 #[cfg(test)]
 mod tests {
@@ -145,6 +146,70 @@ mod tests {
 
             aurum_engine_close(h);
         }
+        let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn test_zero_python_rust_parity_full_suite() {
+        let p = temp_state("parity");
+        let mut eng = AurumEngine::open(&p, "parity-pass-strong", "Claire", "MacBook Pro").unwrap();
+
+        // 1. Real JPEG with synthetic APP1(EXIF) + COM segments -> pure-Rust stripper removes both
+        let mut fake_jpeg = vec![0xFF, 0xD8]; // SOI
+        fake_jpeg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x0C]); // APP1 len=12
+        fake_jpeg.extend_from_slice(b"Exif\0\0GPS!");
+        fake_jpeg.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x08]); // COM len=8
+        fake_jpeg.extend_from_slice(b"SECRET");
+        fake_jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x04, 0x01, 0x02, 0xAA, 0xBB, 0xFF, 0xD9]);
+        let stripped = eng
+            .invoke("media.strip_exif", &json!({ "data_b64": B64.encode(&fake_jpeg) }))
+            .unwrap();
+        assert_eq!(stripped["format"], "jpeg");
+        assert_eq!(stripped["removed_segments"].as_array().unwrap().len(), 2);
+        let cleaned = B64.decode(stripped["cleaned_b64"].as_str().unwrap()).unwrap();
+        assert!(!cleaned.windows(4).any(|w| w == b"Exif"));
+        assert!(!cleaned.windows(6).any(|w| w == b"SECRET"));
+        assert_eq!(&cleaned[..2], &[0xFF, 0xD8]);
+        assert_eq!(&cleaned[cleaned.len() - 2..], &[0xFF, 0xD9]);
+
+        // 2. Shared Collab (Notes, Calendar Events, Todos)
+        eng.invoke("collab.note_upsert", &json!({"title":"Trip Plan","content":"Kyoto Autumn"})).unwrap();
+        eng.invoke("collab.event_upsert", &json!({"title":"Anniversary","date_iso":"2027-05-20","notes":"Dinner"})).unwrap();
+        let td = eng.invoke("collab.todo_upsert", &json!({"title":"Print LIBER MEMORIAE"})).unwrap();
+        let td_toggled = eng.invoke("collab.todo_toggle", &json!({"todo_id": td["todo_id"]})).unwrap();
+        assert_eq!(td_toggled["done"], true);
+
+        // 3. Memories & LIBER MEMORIAE PDF 1.4 + EPUB 3.0
+        eng.invoke("memory.publish", &json!({"title":"First Snow","body":"Walking together under warm gold streetlights."})).unwrap();
+        // Locked print PDF rejected without personal_preview when unbound
+        assert!(eng.invoke("book.export_pdf", &json!({"title":"LIBER MEMORIAE"})).is_err());
+        let pdf_res = eng
+            .invoke("book.export_pdf", &json!({"title":"LIBER MEMORIAE", "personal_preview": true}))
+            .unwrap();
+        let pdf_bytes = B64.decode(pdf_res["pdf_b64"].as_str().unwrap()).unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"));
+        assert!(String::from_utf8_lossy(&pdf_bytes).contains("%%EOF"));
+        assert_eq!(pdf_res["preflight"]["preflight_passed"], true);
+
+        let epub_res = eng.invoke("book.export_epub", &json!({"title":"LIBER MEMORIAE"})).unwrap();
+        let epub_bytes = B64.decode(epub_res["epub_b64"].as_str().unwrap()).unwrap();
+        assert_eq!(&epub_bytes[0..4], b"PK\x03\x04");
+        assert!(epub_bytes.windows(20).any(|w| w == b"application/epub+zip"));
+
+        // 4. Encrypted Backup & Restore + wrong passphrase hard rejection
+        let bk = eng.invoke("backup.export", &json!({"backup_passphrase":"backup-secret-2026"})).unwrap();
+        let bk_b64 = bk["backup_b64"].as_str().unwrap();
+        assert!(eng.invoke("backup.restore", &json!({"backup_b64": bk_b64, "backup_passphrase":"wrong-pass"})).is_err());
+        let rest = eng.invoke("backup.restore", &json!({"backup_b64": bk_b64, "backup_passphrase":"backup-secret-2026"})).unwrap();
+        assert_eq!(rest["restored"], true);
+        assert_eq!(rest["memories"], 1);
+
+        // 5. Legacy JSON migration
+        let mig = eng
+            .invoke("storage.import_legacy_json", &json!({"memories":[{"title":"Old Note","body":"Migrated from Python SQLite"}]}))
+            .unwrap();
+        assert_eq!(mig["imported_records"], 1);
+
         let _ = fs::remove_file(p);
     }
 }

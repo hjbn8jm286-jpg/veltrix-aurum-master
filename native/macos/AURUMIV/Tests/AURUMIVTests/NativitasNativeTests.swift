@@ -1,6 +1,7 @@
 import AURUMCore
 import CoreMedia
 import CoreVideo
+import CryptoKit
 import Foundation
 import XCTest
 
@@ -183,7 +184,10 @@ final class NativitasNativeTests: XCTestCase {
         // 1) Unit-level SFrame security checks: tamper rejection, replay rejection, key rotation
         let sampleFrame = Data("SLV1-SECRET-H264-FRAME-PAYLOAD".utf8)
         let sealed1 = try aliceCipher.seal(payload: sampleFrame, kind: .videoH264)
-        XCTAssertTrue(sealed1.starts(with: "SFM1".utf8))
+        let hdr1 = try AurumSFrameCipher.decodeRFC9605Header(sealed1)
+        XCTAssertEqual(hdr1.kid, 1)
+        XCTAssertEqual(hdr1.counter, 1)
+        XCTAssertEqual(hdr1.headerLength, 1, "RFC 9605 compact 1-byte header for KID<8, CTR<8")
         XCTAssertNil(sealed1.range(of: Data("SLV1".utf8)), "Wire SFrame must never expose plaintext SLV1 header")
 
         var tampered = sealed1
@@ -357,5 +361,172 @@ final class NativitasNativeTests: XCTestCase {
 
         store.shutdown()
         XCTAssertFalse(store.ipc.isRunning)
+    }
+
+    func testRFC9605SFrameComplianceBidirectionalKeysMonotonicCounterAndCallStateMachine() throws {
+        // 1. RFC 9605 Section 4.2 compact bit-packed header roundtrip (small & large KID/CTR)
+        let hdrSmall = AurumSFrameCipher.encodeRFC9605Header(kid: 3, counter: 5)
+        XCTAssertEqual(hdrSmall.count, 1) // X=0, S=0 -> 1 single byte!
+        let decSmall = try AurumSFrameCipher.decodeRFC9605Header(hdrSmall)
+        XCTAssertEqual(decSmall.kid, 3)
+        XCTAssertEqual(decSmall.counter, 5)
+        XCTAssertEqual(decSmall.headerLength, 1)
+
+        let hdrLarge = AurumSFrameCipher.encodeRFC9605Header(kid: 0x010203, counter: 0x10203040)
+        let decLarge = try AurumSFrameCipher.decodeRFC9605Header(hdrLarge)
+        XCTAssertEqual(decLarge.kid, 0x010203)
+        XCTAssertEqual(decLarge.counter, 0x10203040)
+
+        // 2. Ed25519 peer-authenticated bidirectional key agreement (separate TX / RX secrets!)
+        let aliceEd = Curve25519.Signing.PrivateKey()
+        let bobEd = Curve25519.Signing.PrivateKey()
+        let malloryEd = Curve25519.Signing.PrivateKey()
+        let domainId = "aurum-domain-rfc9605-001"
+
+        let (aliceEph, aliceOffer) = try AurumAuthenticatedMediaKeyAgreement.createOffer(
+            domainId: domainId, senderVid: "vid:alice", identityKey: aliceEd, txKid: 11
+        )
+        let (bobEph, bobOffer) = try AurumAuthenticatedMediaKeyAgreement.createOffer(
+            domainId: domainId, senderVid: "vid:bob", identityKey: bobEd, txKid: 22
+        )
+
+        // Forged peer identity key MUST be rejected
+        XCTAssertThrowsError(try AurumAuthenticatedMediaKeyAgreement.verifyAndDeriveBidirectionalKeys(
+            domainId: domainId, localVid: "vid:alice", localEphemeral: aliceEph,
+            peerOffer: bobOffer, peerIdentityPublicKey: malloryEd.publicKey
+        ))
+
+        let aliceKeys = try AurumAuthenticatedMediaKeyAgreement.verifyAndDeriveBidirectionalKeys(
+            domainId: domainId, localVid: "vid:alice", localEphemeral: aliceEph,
+            peerOffer: bobOffer, peerIdentityPublicKey: bobEd.publicKey
+        )
+        let bobKeys = try AurumAuthenticatedMediaKeyAgreement.verifyAndDeriveBidirectionalKeys(
+            domainId: domainId, localVid: "vid:bob", localEphemeral: bobEph,
+            peerOffer: aliceOffer, peerIdentityPublicKey: aliceEd.publicKey
+        )
+        // Bidirectional separation: Alice TX == Bob RX, Bob TX == Alice RX, Alice TX != Alice RX
+        XCTAssertEqual(aliceKeys.txSecret, bobKeys.rxSecret)
+        XCTAssertEqual(bobKeys.txSecret, aliceKeys.rxSecret)
+        XCTAssertNotEqual(aliceKeys.txSecret, aliceKeys.rxSecret)
+
+        // 3. Monotonic counter persistence across restart + ZERO plaintext nonce + replay & tamper reject
+        let ctrFile = FileManager.default.temporaryDirectory.appendingPathComponent("sframe-ctr-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: ctrFile) }
+
+        let aliceCipher = AurumSFrameCipher(masterSecret: aliceKeys.txSecret, initialKid: 11, counterPersistURL: ctrFile)
+        aliceCipher.installPeerKey(masterSecret: aliceKeys.rxSecret, kid: 22)
+        let bobCipher = AurumSFrameCipher(masterSecret: bobKeys.txSecret, initialKid: 22)
+        bobCipher.installPeerKey(masterSecret: bobKeys.rxSecret, kid: 11)
+
+        let payload = Data("H264_NAL_SECRET_FRAME".utf8)
+        let pkt1 = try aliceCipher.seal(payload: payload, kind: .videoH264)
+        // Verify compact RFC 9605 overhead: no "SFM1" custom magic, no 12-byte plaintext nonce!
+        XCTAssertFalse(pkt1.starts(with: "SFM1".utf8))
+        XCTAssertEqual(pkt1.count, 2 + 1 + payload.count + 16) // 2B RFC9605 header + 1B kind + payload + 16B tag
+
+        let opened1 = try bobCipher.open(packet: pkt1)
+        XCTAssertEqual(opened1.payload, payload)
+        XCTAssertEqual(opened1.kid, 11)
+        XCTAssertEqual(opened1.counter, 1)
+
+        // Replay must fail
+        XCTAssertThrowsError(try bobCipher.open(packet: pkt1))
+
+        // Tampered ciphertext/header must fail
+        var bad = pkt1
+        bad[bad.count - 1] ^= 0xFF
+        XCTAssertThrowsError(try bobCipher.open(packet: bad))
+
+        // Malicious truncated / garbage fuzz packets must never crash and always throw
+        for garbage in [Data(), Data([0xFF]), Data([0x80, 0x01]), Data(repeating: 0xAA, count: 18)] {
+            XCTAssertThrowsError(try bobCipher.open(packet: garbage))
+        }
+
+        // Restart Alice cipher from persisted counter -> counter MUST advance (> 1), never reuse nonce!
+        let aliceRestarted = AurumSFrameCipher(masterSecret: aliceKeys.txSecret, initialKid: 11, counterPersistURL: ctrFile)
+        XCTAssertGreaterThan(aliceRestarted.currentSendCounter(), 1)
+        let pkt2 = try aliceRestarted.seal(payload: payload, kind: .audioPCM16)
+        let opened2 = try bobCipher.open(packet: pkt2)
+        XCTAssertEqual(opened2.kind, .audioPCM16)
+        XCTAssertGreaterThan(opened2.counter, 1)
+
+        // Revocation blocks all subsequent media frames
+        aliceRestarted.revoke()
+        XCTAssertThrowsError(try aliceRestarted.seal(payload: payload, kind: .videoH264))
+
+        // 4. Full 1:1 Private Call State Machine & AI Listening permanently OFF
+        let sm = AurumPrivateCallStateMachine()
+        XCTAssertEqual(sm.policy.maxParticipants, 2)
+        XCTAssertFalse(sm.policy.aiListeningAllowed)
+        XCTAssertFalse(sm.policy.aiRecordingAllowed)
+        XCTAssertFalse(sm.policy.aiTranscriptionAllowed)
+        XCTAssertTrue(sm.startOutgoingCall(to: "vid:bob"))
+        XCTAssertEqual(sm.state, .ringingOut)
+        XCTAssertTrue(sm.acceptCall())
+        XCTAssertEqual(sm.state, .active)
+        XCTAssertEqual(sm.switchCamera(), "back")
+        XCTAssertTrue(sm.beginNetworkRecovery())
+        XCTAssertEqual(sm.state, .reconnecting)
+        XCTAssertTrue(sm.completeNetworkRecovery())
+        XCTAssertEqual(sm.state, .active)
+        sm.revokeSession()
+        XCTAssertEqual(sm.state, .revoked)
+    }
+
+    func testZeroPythonRustEngineFullParityOverSwiftFFI() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aurum-zero-py-parity-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let eng = try AurumRustBridge(
+            stateFile: base.appendingPathComponent("zero_py.vault"),
+            passphrase: "ZeroPython-FullParity-2026",
+            displayName: "ZeroPy Mac",
+            deviceLabel: "MacBook-M4"
+        )
+        defer { eng.close() }
+
+        // 1. Pure-Rust EXIF stripping over FFI
+        var jpeg = Data([0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x0C])
+        jpeg.append(contentsOf: "Exif\0\0GPS!".utf8)
+        jpeg.append(contentsOf: [0xFF, 0xDA, 0x00, 0x04, 0x01, 0x02, 0x11, 0x22, 0xFF, 0xD9])
+        let stripRes = try await eng.invoke(op: "media.strip_exif", args: ["data_b64": jpeg.base64EncodedString()])
+        XCTAssertEqual(stripRes["format"] as? String, "jpeg")
+        XCTAssertEqual((stripRes["removed_segments"] as? [String])?.count, 1)
+
+        // 2. Shared Collab (Notes, Calendar Events, Todos)
+        _ = try await eng.invoke(op: "collab.note_upsert", args: ["title": "Shared Note", "content": "Zero Python"])
+        _ = try await eng.invoke(op: "collab.event_upsert", args: ["title": "Day One", "date_iso": "2026-12-04", "notes": "Private"])
+        let td = try await eng.invoke(op: "collab.todo_upsert", args: ["title": "Verify iPad"])
+        let tdId = try XCTUnwrap(td["todo_id"] as? String)
+        let toggled = try await eng.invoke(op: "collab.todo_toggle", args: ["todo_id": tdId])
+        XCTAssertEqual(toggled["done"] as? Bool, true)
+
+        // 3. Memory + LIBER MEMORIAE pure-Rust PDF 1.4 & EPUB 3.0 export
+        _ = try await eng.invoke(op: "memory.publish", args: ["title": "Winter Harbor", "body": "Pure Rust archive entry."])
+        let pdfOut = base.appendingPathComponent("liber.pdf")
+        let epubOut = base.appendingPathComponent("liber.epub")
+        let pdfRes = try await eng.invoke(op: "book.export_pdf", args: [
+            "title": "LIBER MEMORIAE", "personal_preview": true, "output_path": pdfOut.path
+        ])
+        XCTAssertEqual((pdfRes["preflight"] as? [String: Any])?["preflight_passed"] as? Bool, true)
+        XCTAssertTrue(try Data(contentsOf: pdfOut).starts(with: "%PDF-1.4\n".utf8))
+
+        let epubRes = try await eng.invoke(op: "book.export_epub", args: [
+            "title": "LIBER MEMORIAE", "output_path": epubOut.path
+        ])
+        XCTAssertEqual((epubRes["meta"] as? [String: Any])?["format"] as? String, "EPUB-3.0")
+        XCTAssertTrue(try Data(contentsOf: epubOut).starts(with: Data([0x50, 0x4B, 0x03, 0x04])))
+
+        // 4. Encrypted Backup & Restore + wrong password hard reject
+        let bk = try await eng.invoke(op: "backup.export", args: ["backup_passphrase": "StrongBackupKey2026!"])
+        let bkB64 = try XCTUnwrap(bk["backup_b64"] as? String)
+        do {
+            _ = try await eng.invoke(op: "backup.restore", args: ["backup_b64": bkB64, "backup_passphrase": "WrongKey!"])
+            XCTFail("Expected wrong backup passphrase rejection")
+        } catch {}
+        let restored = try await eng.invoke(op: "backup.restore", args: ["backup_b64": bkB64, "backup_passphrase": "StrongBackupKey2026!"])
+        XCTAssertEqual(restored["restored"] as? Bool, true)
     }
 }
