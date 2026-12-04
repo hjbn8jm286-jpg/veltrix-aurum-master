@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="cosmos" data-mode="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AURUM IV · Aurelia — Among billions, one connection.</title>
+  <link rel="stylesheet" href="/css/aurum.css" />
+</head>
+<body>
+  <div class="shell aurelia">
+    <!-- Left Classical Navigation Rail -->
+    <aside class="rail" role="navigation" aria-label="AURUM IV spaces">
+      <div class="brand">
+        <svg class="emblem" viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">
+          <circle cx="24" cy="24" r="22" fill="none" stroke="var(--gold)" stroke-opacity="0.35" stroke-width="1"/>
+          <path d="M12 31 C 18 22, 30 22, 36 17" fill="none" stroke="var(--gold)" stroke-width="1.2" stroke-opacity="0.75"/>
+          <path d="M14 29 L15.6 25.6 L19 24 L15.6 22.4 L14 19 L12.4 22.4 L9 24 L12.4 25.6 Z" fill="var(--gold)"/>
+          <path d="M34 21 L35.2 18.2 L38 17 L35.2 15.8 L34 13 L32.8 15.8 L30 17 L32.8 18.2 Z" fill="var(--gold-bright)"/>
+        </svg>
+        <div>
+          <div class="brand-title">AURUM IV</div>
+          <div class="brand-sub">Aurelia · 亿万人海，唯一连接</div>
+        </div>
+      </div>
+
+      <div class="identity-card" id="identityCard">
+        <div class="id-name" id="selfName">—</div>
+        <div class="id-vid mono" id="selfVid">—</div>
+        <div class="id-pill" id="bindingBadge">未绑定</div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="messages">
+          <span class="nav-dot"></span><span>私语 · Messages</span>
+        </button>
+        <button class="nav-btn" data-tab="letters">
+          <span class="nav-dot"></span><span>书信 · Letters</span>
+        </button>
+        <button class="nav-btn" data-tab="memories">
+          <span class="nav-dot"></span><span>纪念馆 · Memories</span>
+        </button>
+        <button class="nav-btn" data-tab="constellation">
+          <span class="nav-dot"></span><span>双星 · Constellation</span>
+        </button>
+        <button class="nav-btn" data-tab="capsules">
+          <span class="nav-dot"></span><span>时间胶囊 · Time Capsule</span>
+        </button>
+        <button class="nav-btn" data-tab="security">
+          <span class="nav-dot"></span><span>主权连接 · Sovereign</span>
+        </button>
+        <button class="nav-btn" data-tab="quiet">
+          <span class="nav-dot"></span><span>静谧 · Quiet Space</span>
+        </button>
+      </nav>
+
+      <div class="rail-footer">
+        <div class="posture-line">E2EE · preferred Olm (vodozemac)</div>
+        <div class="posture-sub" id="runtimeNotice">0.2.0-aurelia · host-bridge</div>
+      </div>
+    </aside>
+
+    <!-- Main Content Sanctuary -->
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="peerHeader">AURUM IV</h1>
+          <div class="subtitle" id="peerSubtitle">Among billions, one connection.</div>
+        </div>
+        <div class="topbar-actions">
+          <span class="e2e-chip" id="e2eChip">未建立连接</span>
+          <button class="btn ghost" id="syncNowBtn">同步</button>
+        </div>
+      </header>
+
+      <div id="alertBanner" class="alert-banner hidden"></div>
+
+      <!-- TAB 1: MESSAGES -->
+      <section class="panel active" id="tab-messages">
+        <div class="search-row">
+          <input type="text" id="localSearchInput" placeholder="本地加密检索（仅在解锁的本机内存搜索，绝不上传服务器）…" />
+          <button class="btn ghost" id="localSearchBtn">检索</button>
+          <button class="btn ghost hidden" id="clearSearchBtn">清除</button>
+        </div>
+        <div id="messagesFeed" class="messages-feed"></div>
+        <div id="replyPreview" class="reply-preview hidden"></div>
+        <form id="msgForm" class="composer">
+          <label class="btn ghost file-btn" title="发送端到端加密图片/语音/文件">
+            + 加密附件
+            <input type="file" id="attFileInput" hidden />
+          </label>
+          <input type="text" id="msgInput" placeholder="在此输入端到端加密消息…（中继服务器不可见）" autocomplete="off" />
+          <button type="submit" class="btn gold">发送</button>
+        </form>
+      </section>
+
+      <!-- TAB 2: LETTERS -->
+      <section class="panel" id="tab-letters">
+        <div class="grid-two">
+          <div class="card">
+            <h2>撰写专属书信 · Letters</h2>
+            <p class="muted">支持电子信纸、手写笔迹与预约显现。全量经 Double Ratchet 端到端加密传输。</p>
+            <form id="letterForm" class="stack">
+              <input type="text" id="letterTitle" placeholder="信件标题" required />
+              <div class="row">
+                <select id="letterStationery">
+                  <option value="ivory_parchment">象牙素笺 · Ivory Parchment</option>
+                  <option value="obsidian_ink">曜石墨笺 · Obsidian Ink</option>
+                  <option value="gilded_folio">古典金箔 · Gilded Folio</option>
+                  <option value="midnight_vellum">子夜羊皮 · Midnight Vellum</option>
+                </select>
+                <input type="text" id="letterDeliverAt" placeholder="可选预约显现 UTC (如 2027-01-01T00:00:00Z)" />
+              </div>
+              <textarea id="letterBody" rows="6" placeholder="写下想寄给对方的话…" required></textarea>
+              <div class="handwriting-box">
+                <div class="row between">
+                  <span class="muted">手写署名 / 笔迹画板（可选）</span>
+                  <button type="button" class="btn ghost sm" id="clearCanvasBtn">清除笔迹</button>
+                </div>
+                <canvas id="handwritingCanvas" width="460" height="120"></canvas>
+              </div>
+              <button type="submit" class="btn gold">端到端加密寄出</button>
+            </form>
+          </div>
+          <div class="card">
+            <h2>书信匣</h2>
+            <div id="lettersList" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: MEMORIES -->
+      <section class="panel" id="tab-memories">
+        <div class="grid-two">
+          <div class="card">
+            <h2>珍藏共同回忆 · Memories</h2>
+            <p class="muted">双方共同维护的私人纪念馆，不对外公开、不入推荐流、不同步共享记忆。</p>
+            <form id="memoryForm" class="stack">
+              <input type="text" id="memoryTitle" placeholder="回忆标题" required />
+              <div class="row">
+                <select id="memoryType">
+                  <option value="story">共同故事 · Story</option>
+                  <option value="anniversary">纪念日 · Anniversary</option>
+                  <option value="photo">影像札记 · Photo Note</option>
+                  <option value="voice">声景记录 · Voice Note</option>
+                </select>
+                <input type="date" id="memoryDate" />
+              </div>
+              <textarea id="memoryStory" rows="5" placeholder="记下此刻的温度与故事…" required></textarea>
+              <label class="check-row">
+                <input type="checkbox" id="memoryStarred" checked />
+                <span>同步点亮于双星星座（Constellation）</span>
+              </label>
+              <button type="submit" class="btn gold">加密保存并同步</button>
+            </form>
+          </div>
+          <div class="card">
+            <h2>私人纪念馆</h2>
+            <div id="memoriesList" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: CONSTELLATION -->
+      <section class="panel" id="tab-constellation">
+        <div class="card center-card">
+          <div class="row between full">
+            <div>
+              <h2>双星星座 · Constellation</h2>
+              <p class="muted" id="constellationMeta">由当前唯一绑定关系标识确定性生成的专属双星视觉坐标。</p>
+            </div>
+            <span class="mono gold-text" id="constellationCode">—</span>
+          </div>
+          <div id="constellationCanvas" class="constellation-stage"></div>
+          <div id="constellationLegend" class="constellation-legend"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: TIME CAPSULE -->
+      <section class="panel" id="tab-capsules">
+        <div class="grid-two">
+          <div class="card">
+            <h2>封存时间胶囊 · Time Capsule</h2>
+            <div class="honest-note">
+              <strong>安全边界透明声明：</strong>当前 Aurelia 0.2 仍采用 <code>client_scheduled_hide</code>（端到端加密传输 + 客户端按 UTC 时间隐藏），并非密码学时间锁（VDF / tlock）。修改本地时钟或客户端代码可提前读取。
+            </div>
+            <form id="capsuleForm" class="stack">
+              <input type="text" id="capsuleTitle" placeholder="胶囊标题" required />
+              <input type="text" id="capsuleUnlockAt" placeholder="开启时间 UTC (如 2027-06-01T00:00:00Z)" required />
+              <textarea id="capsuleMsg" rows="5" placeholder="封存给未来时刻的内容…" required></textarea>
+              <button type="submit" class="btn gold">加密封存</button>
+            </form>
+          </div>
+          <div class="card">
+            <h2>已封存的胶囊</h2>
+            <div id="capsulesList" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: SECURITY & UNIQUE BINDING -->
+      <section class="panel" id="tab-security">
+        <div class="grid-two">
+          <div class="card">
+            <h2>主权连接 · Sovereign Connection</h2>
+            <p class="muted">每个 V-ID 同一时间最多存在一个有效绑定关系，须双方主动确认，任意一方可独立解除。解除后旧数据严格隔离，绝不自动迁移至新关系。</p>
+            <div id="bindingControls" class="stack"></div>
+          </div>
+          <div class="card">
+            <h2>安全号码与防中间人核验</h2>
+            <div id="safetyPanel" class="stack"></div>
+          </div>
+        </div>
+        <div class="grid-two" style="margin-top:16px">
+          <div class="card">
+            <h2>授权设备与撤销</h2>
+            <div id="devicesList" class="stack"></div>
+            <hr class="sep" />
+            <h3>加密备份导出（Scrypt + AES-256-GCM）</h3>
+            <div class="row">
+              <input type="password" id="backupPass" placeholder="设置备份口令（至少 8 位）" />
+              <button class="btn ghost" id="exportBackupBtn">导出加密备份</button>
+            </div>
+            <div id="backupStatus" class="muted sm-text"></div>
+          </div>
+          <div class="card">
+            <h2>诚实安全声明与元数据边界</h2>
+            <ul class="audit-list" id="postureList"></ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 7: QUIET SPACE -->
+      <section class="panel" id="tab-quiet">
+        <div class="grid-two">
+          <div class="card">
+            <h2>静谧空间 · Quiet Space</h2>
+            <p class="muted">无广告、无信息流、无连续签到、无关系评分、无强制通知。每一项可见性均由您自主选择。</p>
+            <div class="stack" id="quietToggles">
+              <label class="check-row"><input type="checkbox" id="prefReadReceipts" /><span>发送可选已读回执（默认关闭）</span></label>
+              <label class="check-row"><input type="checkbox" id="prefPresence" /><span>向唯一连接分享最近活跃时间（默认关闭，零监控压迫）</span></label>
+              <label class="check-row"><input type="checkbox" id="prefQuietMode" /><span>开启静谧通知抑制</span></label>
+              <label class="check-row"><input type="checkbox" id="prefReducedMotion" /><span>减少动态效果（Reduced Motion）</span></label>
+              <label class="check-row"><input type="checkbox" id="prefHighContrast" /><span>高对比度辅助阅读</span></label>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Veltrix Romantica 视觉主题</h2>
+            <p class="muted">核心体系：古典金 · 曜石黑 · 象牙白</p>
+            <div class="theme-grid" id="themeGrid"></div>
+            <div class="row" style="margin-top:12px">
+              <button class="btn ghost" id="modeDarkBtn">曜石深境 · Dark</button>
+              <button class="btn ghost" id="modeLightBtn">象牙素笺 · Light</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="/js/app.js"></script>
+</body>
+</html>

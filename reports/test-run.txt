@@ -1,0 +1,58 @@
+AURUM IV 0.1.0-alpha test run
+2026-12-03T19:17:42Z
+Python 3.9.6
+cryptography 50.0.2
+
+test_already_bound_user_cannot_take_second_binding (tests.test_binding.BindingTests) ... ok
+test_concurrent_accept_of_same_invitation_single_winner (tests.test_binding.BindingTests) ... ok
+test_concurrent_race_many_creators_one_invitee_never_1_to_n (tests.test_binding.BindingTests) ... ok
+test_concurrent_race_one_creator_many_invitees_never_1_to_n (tests.test_binding.BindingTests) ... ok
+test_creator_confirm_checks_expected_invitee (tests.test_binding.BindingTests) ... ok
+test_database_constraint_is_the_last_line_of_defence (tests.test_binding.BindingTests)
+Even bypassing application logic, SQLite refuses a second active binding for a V-ID. ... ok
+test_invite_is_single_use (tests.test_binding.BindingTests) ... ok
+test_pending_invites_cannot_bind_already_bound_creator (tests.test_binding.BindingTests) ... ok
+test_real_two_device_binding_requires_mutual_confirmation (tests.test_binding.BindingTests) ... ok
+test_wrong_token_and_self_bind_and_third_party_confirm_rejected (tests.test_binding.BindingTests) ... ok
+test_local_storage_is_encrypted_at_rest (tests.test_e2ee.ConfidentialityTests) ... ok
+test_relay_refuses_plaintext_fields (tests.test_e2ee.ConfidentialityTests) ... ok
+test_scan_helper_is_not_vacuous (tests.test_e2ee.ConfidentialityTests) ... ok
+test_server_never_holds_plaintext_or_keys (tests.test_e2ee.ConfidentialityTests) ... ok
+test_envelope_cannot_be_redirected_to_another_recipient_or_direction (tests.test_e2ee.IntegrityReplayTests) ... ok
+test_forward_secrecy_state_holds_no_old_message_keys (tests.test_e2ee.IntegrityReplayTests) ... ok
+test_out_of_order_delivery_within_skip_window (tests.test_e2ee.IntegrityReplayTests) ... ok
+test_replay_of_valid_envelope_rejected (tests.test_e2ee.IntegrityReplayTests) ... ok
+test_tampered_ciphertext_and_headers_rejected_then_genuine_still_decrypts (tests.test_e2ee.IntegrityReplayTests) ... ok
+test_tampered_first_message_does_not_burn_one_time_prekey (tests.test_e2ee.IntegrityReplayTests) ... ok
+test_lost_device_revocation_is_immediate_and_total (tests.test_e2ee.MitmAndKeyChangeTests) ... ok
+test_malicious_relay_substituting_prekeys_is_detected (tests.test_e2ee.MitmAndKeyChangeTests) ... ok
+test_new_peer_device_raises_alert_and_resets_verification (tests.test_e2ee.MitmAndKeyChangeTests) ... ok
+test_registering_someone_elses_vid_with_own_key_is_refused (tests.test_e2ee.MitmAndKeyChangeTests) ... ok
+test_encrypted_attachment_roundtrip_and_blob_tamper_detection (tests.test_e2ee.OfflineSyncAndAttachmentTests) ... ok
+test_offline_queue_then_ordered_catch_up_and_restart_persistence (tests.test_e2ee.OfflineSyncAndAttachmentTests) ... ok
+test_safety_numbers_match_on_both_sides_and_change_with_keys (tests.test_e2ee.OfflineSyncAndAttachmentTests) ... ok
+test_unauthenticated_forged_stale_and_replayed_requests_rejected (tests.test_e2ee.RequestAuthTests) ... ok
+test_unauthorized_third_party_cannot_read_or_inject (tests.test_e2ee.RequestAuthTests) ... ok
+test_encrypted_backup_restore_and_failure_modes (tests.test_lifecycle.BackupTests) ... ok
+test_restored_device_continues_the_conversation (tests.test_lifecycle.BackupTests) ... ok
+test_letters_immediate_and_scheduled_are_labelled_honestly (tests.test_lifecycle.RomanticaFeatureTests) ... ok
+test_local_search_is_local_and_finds_decrypted_text (tests.test_lifecycle.RomanticaFeatureTests) ... ok
+test_memories_and_constellation (tests.test_lifecycle.RomanticaFeatureTests) ... ok
+test_quiet_space_defaults_have_no_surveillance_or_gamification (tests.test_lifecycle.RomanticaFeatureTests) ... ok
+test_time_capsule_gating_and_no_false_crypto_claim (tests.test_lifecycle.RomanticaFeatureTests) ... ok
+test_forbidden_capabilities_fail_closed (tests.test_lifecycle.SdkIsolationTests) ... ok
+test_manifest_is_honest_and_isolated (tests.test_lifecycle.SdkIsolationTests) ... ok
+test_no_forbidden_sinks_in_source (tests.test_lifecycle.SdkIsolationTests)
+Static guard: the app never imports network clients for third-party AI or writes to shared memory files. ... ok
+test_public_artifacts_do_not_use_old_codename (tests.test_lifecycle.SdkIsolationTests) ... ok
+test_vdrive_blocks_path_traversal (tests.test_lifecycle.SdkIsolationTests) ... ok
+test_cross_site_simple_post_cannot_send_or_unbind (tests.test_lifecycle.UiLocalOriginHardeningTests) ... ok
+test_hostile_attachment_type_is_never_rendered_inline (tests.test_lifecycle.UiLocalOriginHardeningTests) ... ok
+test_ui_http_api_drives_real_encrypted_exchange (tests.test_lifecycle.UiServerTests) ... ok
+test_rebind_creates_new_relationship_and_isolated_session (tests.test_lifecycle.UnbindTests) ... ok
+test_unilateral_unbind_revokes_everything_immediately (tests.test_lifecycle.UnbindTests) ... ok
+
+----------------------------------------------------------------------
+Ran 46 tests in 33.722s
+
+OK
