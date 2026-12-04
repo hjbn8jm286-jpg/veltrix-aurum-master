@@ -29,9 +29,9 @@ def _queued(test, recipient_vid):
 
 class AeternumPolicyUnitTests(unittest.TestCase):
     def test_version_is_aeternum(self):
-        # Lineage: aeternum-0.3 -> confluence-0.4 -> master-0.5 retains Aeternum Olm-default policy.
+        # Lineage: aeternum-0.3 -> confluence-0.4 -> master-0.5 -> nativitas-0.6 retains Aeternum Olm-default policy.
         self.assertTrue(
-            any(tag in VERSION for tag in ("aeternum", "confluence", "master")),
+            any(tag in VERSION for tag in ("aeternum", "confluence", "master", "nativitas")),
             f"unexpected VERSION={VERSION}",
         )
 

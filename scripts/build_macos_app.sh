@@ -1,54 +1,67 @@
 #!/usr/bin/env bash
-# Assemble a development AURUM IV.app (unsigned). No notarization / no paid certs.
+# Build true native macOS AURUM IV.app (NATIVITAS 0.6.0 — Zero WKWebView, Zero localhost HTTP UI).
+# Unsigned internal build; notarization/signing requires authorized Apple Developer certificates.
 set -euo pipefail
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/dist/AURUM IV.app}"
 BIN="$OUT/Contents/MacOS"
 RES="$OUT/Contents/Resources"
-mkdir -p "$BIN" "$RES"
 
-# Prefer SwiftPM binary when toolchain available; else Python launcher stub.
-if command -v swift >/dev/null 2>&1; then
-  (cd "$ROOT/native/macos/AURUMIV" && swift build -c release 2>/tmp/aurum-swift-build.log) || {
-    echo "Swift build failed (see /tmp/aurum-swift-build.log); installing Python launcher stub into .app"
-    cat > "$BIN/AURUM IV" <<'EOF'
-#!/bin/bash
-DIR="$(cd "$(dirname "$0")/../Resources/AURUM-IV" && pwd)"
-export PYTHONPATH="$DIR"
-export AURUM_PREFER_OLM=1 AURUM_REQUIRE_OLM=1
-exec /usr/bin/env python3 "$DIR/native/macos/run_aeternum_runtime.py" \
-  --data-dir "$HOME/Library/Application Support/AURUM-IV-Aeternum" \
-  --name Traveler
-EOF
-    chmod +x "$BIN/AURUM IV"
-  }
-  if [[ -x "$ROOT/native/macos/AURUMIV/.build/release/AURUMIV" ]]; then
-    cp "$ROOT/native/macos/AURUMIV/.build/release/AURUMIV" "$BIN/AURUM IV"
-  fi
-else
-  echo "swift not found; using Python launcher stub"
-  cat > "$BIN/AURUM IV" <<'EOF'
-#!/bin/bash
-DIR="$(cd "$(dirname "$0")/../Resources/AURUM-IV" && pwd)"
-export PYTHONPATH="$DIR"
-export AURUM_PREFER_OLM=1 AURUM_REQUIRE_OLM=1
-exec /usr/bin/env python3 "$DIR/native/macos/run_aeternum_runtime.py" \
-  --data-dir "$HOME/Library/Application Support/AURUM-IV-Aeternum" \
-  --name Traveler
-EOF
-  chmod +x "$BIN/AURUM IV"
+command -v swift >/dev/null 2>&1 || {
+  echo "ERROR: Swift toolchain is required to build true native AURUM IV.app (no web fallback allowed)." >&2
+  exit 1
+}
+
+echo "[1/4] Building native SwiftUI + AppKit + PDFKit + AVFoundation binary (release)..."
+(cd "$ROOT/native/macos/AURUMIV" && swift build -c release)
+
+SWIFT_BIN="$ROOT/native/macos/AURUMIV/.build/release/AURUMIV"
+if [[ ! -x "$SWIFT_BIN" ]]; then
+  echo "ERROR: Expected compiled binary at $SWIFT_BIN" >&2
+  exit 1
 fi
 
-rsync -a --delete \
-  --exclude '.git' --exclude 'native/crypto-core/target' --exclude 'dist' --exclude '.build' \
+echo "[2/4] Verifying zero WebKit linkage on compiled Mach-O binary..."
+if otool -L "$SWIFT_BIN" | grep -qi "WebKit"; then
+  echo "ERROR: Compiled macOS binary unexpectedly links WebKit.framework! Aborting." >&2
+  otool -L "$SWIFT_BIN" >&2
+  exit 1
+fi
+
+echo "[3/4] Assembling standalone AURUM IV.app bundle (excluding web UI static assets)..."
+rm -rf "$OUT"
+mkdir -p "$BIN" "$RES/AURUM-IV"
+cp "$SWIFT_BIN" "$BIN/AURUM IV"
+chmod +x "$BIN/AURUM IV"
+
+# Copy business core & native IPC service ONLY — exclude aurum_iv/ui/static web files so
+# the macOS app cannot depend on any HTML/CSS/JS UI assets.
+rsync -a \
+  --exclude '.git' \
+  --exclude 'dist' \
+  --exclude 'artifacts' \
+  --exclude 'tests' \
+  --exclude 'docs' \
+  --exclude 'reports' \
+  --exclude 'aurum_iv/ui/static' \
+  --exclude 'native/macos' \
+  --exclude 'native/ios' \
+  --exclude 'native/crypto-core/target' \
+  --exclude '__pycache__' \
+  --exclude '*.pyc' \
   "$ROOT/" "$RES/AURUM-IV/"
 
-# Ensure crypto-core binary is present inside the bundle when built on this machine.
-if [[ -x "$ROOT/native/crypto-core/target/release/aurum-crypto-core" ]]; then
+# Ensure compiled Rust Apache-2.0 vodozemac 0.12 sidecar is bundled inside the .app.
+if [[ -x "$ROOT/native/bin/aurum-crypto-core" ]]; then
+  mkdir -p "$RES/AURUM-IV/native/bin"
+  cp "$ROOT/native/bin/aurum-crypto-core" "$RES/AURUM-IV/native/bin/"
+elif [[ -x "$ROOT/native/crypto-core/target/release/aurum-crypto-core" ]]; then
   mkdir -p "$RES/AURUM-IV/native/bin"
   cp "$ROOT/native/crypto-core/target/release/aurum-crypto-core" "$RES/AURUM-IV/native/bin/"
 fi
 
+echo "[4/4] Writing Info.plist (0.6.0-nativitas) with native macOS permissions..."
 cat > "$OUT/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -56,17 +69,19 @@ cat > "$OUT/Contents/Info.plist" <<EOF
 <dict>
   <key>CFBundleName</key><string>AURUM IV</string>
   <key>CFBundleDisplayName</key><string>AURUM IV</string>
-  <key>CFBundleIdentifier</key><string>com.veltrix.aurum-iv.aeternum</string>
-  <key>CFBundleVersion</key><string>0.3.0</string>
-  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleIdentifier</key><string>com.veltrix.aurum-iv.nativitas</string>
+  <key>CFBundleVersion</key><string>0.6.0</string>
+  <key>CFBundleShortVersionString</key><string>0.6.0</string>
   <key>CFBundleExecutable</key><string>AURUM IV</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSUserNotificationAlertStyle</key><string>banner</string>
+  <key>NSCameraUsageDescription</key><string>AURUM IV 仅在您主动发起 1:1 私人视频通话时使用摄像头，绝不后台采集。</string>
+  <key>NSMicrophoneUsageDescription</key><string>AURUM IV 仅在您主动发起 1:1 私人通话或录制语音消息时使用麦克风。</string>
 </dict>
 </plist>
 EOF
 
-echo "Built (unsigned, internal): $OUT"
-echo "Notarization/signing intentionally skipped — requires authorized certificates."
+echo "Built true native macOS app (unsigned, internal): $OUT"
+echo "WebKit linked: NO | Localhost HTTP UI: NO | Static HTML/CSS/JS bundled: NO"

@@ -84,6 +84,7 @@ class AurumClient:
         prefer_olm: Optional[bool] = None,
         allow_legacy: Optional[bool] = None,
         require_olm: Optional[bool] = None,
+        transport: Optional[Any] = None,
     ):
         self.data_dir = Path(data_dir).resolve()
         self.sdk = VeltrixBridgeContext(self.data_dir)
@@ -93,7 +94,7 @@ class AurumClient:
             passphrase,
             scrypt_n=scrypt_n,
         )
-        self.relay = RelayHTTPClient(
+        self.relay = transport if transport is not None else RelayHTTPClient(
             relay_url,
             ca_file=Path(tls_ca_file) if tls_ca_file else None,
             insecure_tls=insecure_tls,

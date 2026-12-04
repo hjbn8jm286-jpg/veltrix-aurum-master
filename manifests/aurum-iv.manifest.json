@@ -6,14 +6,14 @@
   "tagline_en": "Among billions, one connection.",
   "tagline_zh": "亿万人海，唯一连接。",
   "ecosystem": "romantica",
-  "phase": "Master-Productization-0.5",
-  "version": "0.5.0-master",
+  "phase": "Nativitas-0.6",
+  "version": "0.6.0-nativitas",
   "runtime": "host-bridge",
-  "runtime_honesty_note": "host-bridge on macOS/iOS hosts; veltrix-native requires Scenario G. Not live as Shell-embedded native window yet.",
+  "runtime_honesty_note": "True 100% native macOS SwiftUI/AppKit client communicating over stdin/stdout JSON-RPC 2.0 with bundled aurum_iv + Rust vodozemac core (0 WebKit / 0 localhost HTTP UI). Still host-bridge on Apple hosts; veltrix-native requires VOS EL0 Scenario G.",
   "status": "linked",
-  "status_note": "Romantica vocabulary live|linked|planned. linked = Confluence C1/C2 + Master Productization (Domain, V-Mail Private, 4-tab UI, Memory, Liber Memoriae) landed; Shell deep window lifecycle and Native EL0 still tracked honestly.",
-  "release_stage": "master-productization-internal",
-  "summary": "AURUM IV Master Productization 0.5: 4-tab private communication (Chat/Letters/Memory/Me), AURUM Domain, V-Mail Private SDK, V-Federation blind adapter, Memory archive, and 1-year LIBER MEMORIAE book engine. Internal experimental — not production-cleared.",
+  "status_note": "Romantica vocabulary live|linked|planned. linked = Confluence C1/C2 + Master Productization + NATIVITAS 0.6 true native macOS reconstruction (zero WebView/WebKit, zero localhost HTTP UI) landed; VOS Shell deep window lifecycle and Native EL0 still tracked honestly.",
+  "release_stage": "nativitas-native-reconstruction",
+  "summary": "AURUM IV NATIVITAS 0.6.0: True native macOS SwiftUI + AppKit + PDFKit + AVFoundation 4-tab client (Chat/Letters/Memory+LIBER MEMORIAE/Me) over zero-socket stdin/stdout JSON-RPC 2.0 IPC to Rust vodozemac 0.12 Olm & private business core. Internal experimental — not production-cleared.",
   "permissions": [
     "vault.use",
     "drive.read",
@@ -61,8 +61,8 @@
     "production_clearance": false
   },
   "platforms": {
-    "macos_app": "native/macos (unsigned .app scaffold)",
-    "ios_app": "native/ios SwiftUI scaffold",
+    "macos_app": "native/macos (SwiftUI + AppKit + PDFKit + AVFoundation standalone .app, zero WebKit, unsigned local build)",
+    "ios_app": "native/ios (SwiftUI + CallKit + AVFoundation + LocalAuthentication, zero WebKit, core FFI pending UniFFI/XCFramework)",
     "vos": "confluence-c1-linked"
   },
   "icon": "M7.5 12l1.8-2.6L12 8.2l-2.7-1.2L7.5 4.4 5.7 7 3 8.2l2.7 1.2L7.5 12zm9 7.6l1.4-2 2.1-.9-2.1-.9-1.4-2-1.4 2-2.1.9 2.1.9 1.4 2zM6 17.5C9.5 14.2 14.5 10.8 18 6.5"
