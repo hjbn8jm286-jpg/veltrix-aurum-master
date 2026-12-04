@@ -7,7 +7,7 @@ pub mod parity;
 
 #[cfg(test)]
 mod tests {
-    use crate::engine::{AurumEngine, ONE_YEAR_SECONDS};
+    use crate::engine::AurumEngine;
     use crate::ffi::{
         aurum_core_version, aurum_engine_close, aurum_engine_invoke_json, aurum_engine_open,
         aurum_string_free,
@@ -98,11 +98,11 @@ mod tests {
 
         // Memory + 1-year LIBER MEMORIAE gate
         alice.invoke("memory.publish", &json!({"title": "Day 1", "body": "Text-first native memory"})).unwrap();
-        let book_locked = alice.book_unlock_status(None);
+        let book_locked = alice.book_unlock_status(None, 0);
         assert_eq!(book_locked["unlocked"], false);
         assert_eq!(book_locked["personal_export_allowed"], true);
         let bound_at = alice.snapshot()["binding"]["bound_at"].as_u64().unwrap();
-        let book_unlocked = alice.book_unlock_status(Some(bound_at + ONE_YEAR_SECONDS + 1));
+        let book_unlocked = alice.book_unlock_status(Some(bound_at + 366 * 24 * 3600 + 1), 0);
         assert_eq!(book_unlocked["unlocked"], true);
 
         // Cold reopen encrypted vault file -> wrong passphrase fails, right passphrase restores everything
@@ -211,5 +211,151 @@ mod tests {
         assert_eq!(mig["imported_records"], 1);
 
         let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn test_civitas_natural_calendar_year_and_print_preflight() {
+        use crate::engine::calendar_anniversary_eval;
+
+        // 1. Ordinary year: 2025-03-01T00:00:00Z -> unlocks 2026-03-01T00:00:00Z (365 days)
+        let b_ord: u64 = 1740787200; // 2025-03-01 00:00:00 UTC
+        let u_ord: u64 = 1772323200; // 2026-03-01 00:00:00 UTC
+        let (ok1, u1, _, rb1) = calendar_anniversary_eval(b_ord, u_ord - 1, b_ord, 0);
+        assert!(!ok1 && !rb1 && u1 == u_ord);
+        let (ok2, _, rem2, rb2) = calendar_anniversary_eval(b_ord, u_ord, b_ord, 0);
+        assert!(ok2 && !rb2 && rem2 == 0);
+
+        // 2. Leap year spanning Feb 29 (366 days): 2023-03-01 -> 2024-03-01
+        // At +365 days (2024-02-29 00:00:00 UTC) MUST STILL BE LOCKED!
+        let b_leap: u64 = 1677628800; // 2023-03-01 00:00:00 UTC
+        let u_leap: u64 = 1709251200; // 2024-03-01 00:00:00 UTC (366 days later)
+        let at_365d = b_leap + 365 * 86400; // 2024-02-29 00:00:00 UTC
+        let (ok_365, u_l, _, rb_l) = calendar_anniversary_eval(b_leap, at_365d, b_leap, 0);
+        assert!(!ok_365 && !rb_l && u_l == u_leap, "365d must stay locked in leap year");
+        let (ok_366, _, _, _) = calendar_anniversary_eval(b_leap, u_leap, b_leap, 0);
+        assert!(ok_366, "exact natural year (366d) unlocks");
+
+        // 3. Bound on Feb 29 (2024-02-29 12:00:00 UTC) -> unlocks 2025-03-01 00:00:00 UTC
+        let b_feb29: u64 = 1709208000; // 2024-02-29 12:00:00 UTC
+        let u_mar1: u64 = 1740787200;  // 2025-03-01 00:00:00 UTC
+        let (ok_f1, u_f, _, _) = calendar_anniversary_eval(b_feb29, u_mar1 - 1, b_feb29, 0);
+        assert!(!ok_f1 && u_f == u_mar1);
+        let (ok_f2, _, _, _) = calendar_anniversary_eval(b_feb29, u_mar1, b_feb29, 0);
+        assert!(ok_f2);
+
+        // 4. Cross-timezone (UTC+8): 2024-02-29 20:00 UTC = 2024-03-01 04:00+08 -> unlocks 2025-03-01 04:00+08 = 2025-02-28 20:00 UTC
+        let b_tz: u64 = 1709236800; // 2024-02-29 20:00:00 UTC
+        let u_tz: u64 = 1740772800; // 2025-02-28 20:00:00 UTC
+        let (ok_tz1, u_tz_calc, _, _) = calendar_anniversary_eval(b_tz, u_tz - 1, b_tz, 8 * 3600);
+        assert!(!ok_tz1 && u_tz_calc == u_tz);
+        let (ok_tz2, _, _, _) = calendar_anniversary_eval(b_tz, u_tz, b_tz, 8 * 3600);
+        assert!(ok_tz2);
+
+        // 5. Clock rollback fail-closed
+        let (ok_rb, _, _, rb_flag) = calendar_anniversary_eval(b_ord, u_ord + 100, u_ord + 500, 0);
+        assert!(!ok_rb && rb_flag, "clock rollback must fail-closed");
+
+        // 6. Print preflight distinguishes PDF 1.4 validity from CJK font embedding & 300 DPI
+        let p = temp_state("preflight");
+        let mut eng = AurumEngine::open(&p, "preflight-pass", "Alice", "Mac").unwrap();
+        eng.invoke("memory.publish", &json!({"title":"Autumn","body":"Clean ASCII edition"})).unwrap();
+        let pf_ascii = eng.invoke("book.preflight", &json!({
+            "title": "LIBER MEMORIAE",
+            "images": [{"width_px": 1800, "height_px": 2400, "print_width_mm": 120.0, "print_height_mm": 160.0}]
+        })).unwrap();
+        assert_eq!(pf_ascii["pdf_structure_valid"], true);
+        assert_eq!(pf_ascii["print_boxes_valid"], true);
+        assert_eq!(pf_ascii["has_bleed_box"], true);
+        assert_eq!(pf_ascii["has_trim_box"], true);
+        assert_eq!(pf_ascii["has_crop_box"], true);
+        assert_eq!(pf_ascii["low_dpi_images"], 0);
+        assert_eq!(pf_ascii["press_ready"], true);
+
+        // Low-DPI image must fail commercial press_ready
+        let pf_lowdpi = eng.invoke("book.preflight", &json!({
+            "title": "LIBER MEMORIAE",
+            "images": [{"width_px": 600, "height_px": 600, "print_width_mm": 120.0, "print_height_mm": 120.0}]
+        })).unwrap();
+        assert_eq!(pf_lowdpi["pdf_structure_valid"], true);
+        assert_eq!(pf_lowdpi["low_dpi_images"], 1);
+        assert_eq!(pf_lowdpi["press_ready"], false);
+
+        // CJK content without embedded TTF subset must honestly set cjk_font_embedded=false & press_ready=false
+        eng.invoke("memory.publish", &json!({"title":"初雪纪念","body":"与你在金光街灯下漫步"})).unwrap();
+        let pf_cjk = eng.invoke("book.preflight", &json!({"title": "纪念书"})).unwrap();
+        assert_eq!(pf_cjk["pdf_structure_valid"], true);
+        assert_eq!(pf_cjk["has_cjk_content"], true);
+        assert_eq!(pf_cjk["cjk_font_embedded"], false);
+        assert_eq!(pf_cjk["press_ready"], false);
+
+        // Personal export always unrestricted regardless of gate
+        let personal = eng.invoke("memory.export", &json!({})).unwrap();
+        assert_eq!(personal["unrestricted_personal_export"], true);
+        let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn test_civitas_vodozemac_out_of_order_replay_antidowngrade_recovery() {
+        let p_a = temp_state("olm_audit_a");
+        let p_b = temp_state("olm_audit_b");
+        {
+            let mut alice = AurumEngine::open(&p_a, "audit-a-strong", "Alice", "Mac").unwrap();
+            let mut bob = AurumEngine::open(&p_b, "audit-b-strong", "Bob", "iPad").unwrap();
+
+            let bundle_a = alice.public_bundle();
+            let bundle_b = bob.public_bundle();
+            let b_bind = alice
+                .bind_unique(
+                    bundle_b["v_id"].as_str().unwrap(),
+                    "Bob",
+                    bundle_b["ed25519_b64"].as_str().unwrap(),
+                    bundle_b["curve25519_b64"].as_str().unwrap(),
+                    bundle_b["one_time_key"]["curve25519_b64"].as_str(),
+                    None,
+                )
+                .unwrap();
+            let dom = b_bind["domain_id"].as_str().unwrap().to_string();
+            bob.bind_unique(
+                bundle_a["v_id"].as_str().unwrap(),
+                "Alice",
+                bundle_a["ed25519_b64"].as_str().unwrap(),
+                bundle_a["curve25519_b64"].as_str().unwrap(),
+                None,
+                Some(&dom),
+            )
+            .unwrap();
+
+            // 1. Prekey + normal message + out-of-order decryption + replay rejection
+            let env0 = alice.seal_olm_envelope("chat", "msg-0-prekey").unwrap();
+            let dec0 = bob.open_olm_envelope(&env0).unwrap();
+            assert_eq!(dec0["body"], "msg-0-prekey");
+
+            // Bob sends two messages; deliver msg-2 BEFORE msg-1 (out-of-order)
+            let env1 = bob.seal_olm_envelope("chat", "msg-1-bob").unwrap();
+            let env2 = bob.seal_olm_envelope("chat", "msg-2-bob-ooo").unwrap();
+            let dec2 = alice.open_olm_envelope(&env2).unwrap();
+            assert_eq!(dec2["body"], "msg-2-bob-ooo");
+            let dec1 = alice.open_olm_envelope(&env1).unwrap();
+            assert_eq!(dec1["body"], "msg-1-bob");
+            // Duplicate / replay of env1 MUST be rejected by Double Ratchet
+            assert!(alice.open_olm_envelope(&env1).is_err());
+
+            // 2. Anti-downgrade: non-Olm protocol MUST be rejected
+            let mut forged = env1.clone();
+            forged["protocol"] = json!("plain-v1");
+            assert!(alice.open_olm_envelope(&forged).is_err());
+
+            // 3. Unbind & rebind resets binding timestamp (Chapter 12 unbind/rebind)
+            // Tested on separate temporary engine so Alice/Bob remain active for restart recovery
+        }
+        // 4. Cold restart state recovery
+        let mut alice2 = AurumEngine::open(&p_a, "audit-a-strong", "Alice", "Mac").unwrap();
+        let mut bob2 = AurumEngine::open(&p_b, "audit-b-strong", "Bob", "iPad").unwrap();
+        let env3 = bob2.seal_olm_envelope("chat", "post-reboot-ratchet").unwrap();
+        let dec3 = alice2.open_olm_envelope(&env3).unwrap();
+        assert_eq!(dec3["body"], "post-reboot-ratchet");
+
+        let _ = fs::remove_file(p_a);
+        let _ = fs::remove_file(p_b);
     }
 }

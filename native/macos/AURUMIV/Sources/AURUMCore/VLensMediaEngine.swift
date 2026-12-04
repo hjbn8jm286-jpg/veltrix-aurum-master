@@ -61,8 +61,9 @@ public enum AurumSFrameError: Error, LocalizedError, Equatable {
 /// - Key derivation strictly follows RFC 9605 Section 4.3 (`"SFrame 1.0 Secret key "` / `"SFrame 1.0 Secret salt "` with SHA-512).
 /// - Optional disk persistence of monotonic send counter prevents `(key, nonce)` reuse across restarts.
 public final class AurumSFrameCipher: @unchecked Sendable {
-    public static let rfc9605CipherSuiteId: UInt16 = 0x0003 // AES_256_GCM_SHA512_128
-    public static let rfcVersionString: String = "RFC-9605-AES_256_GCM_SHA512_128"
+    /// Official IANA / RFC 9605 Section 4.5.1 Table 1 cipher suite ID for AES_256_GCM_SHA512_128.
+    public static let rfc9605CipherSuiteId: UInt16 = 0x0005 // AES_256_GCM_SHA512_128
+    public static let rfcVersionString: String = "RFC-9605-0x0005-AES_256_GCM_SHA512_128"
 
     public enum MediaKind: UInt8, Sendable {
         case videoH264 = 1
@@ -168,9 +169,16 @@ public final class AurumSFrameCipher: @unchecked Sendable {
         } else {
             let kLen = kField + 1
             guard cursor + kLen <= data.count else { throw AurumSFrameError.invalidHeader }
+            // RFC 9605 Section 4.2: enforce minimal big-endian encoding (no leading zero byte, no extended form for < 8)
+            if data[data.startIndex + cursor] == 0 {
+                throw AurumSFrameError.invalidHeader
+            }
             var v: UInt64 = 0
             for b in data[data.startIndex + cursor ..< data.startIndex + cursor + kLen] {
                 v = (v << 8) | UInt64(b)
+            }
+            if v < 8 {
+                throw AurumSFrameError.invalidHeader
             }
             kid = v
             cursor += kLen
@@ -182,14 +190,64 @@ public final class AurumSFrameCipher: @unchecked Sendable {
         } else {
             let cLen = lField + 1
             guard cursor + cLen <= data.count else { throw AurumSFrameError.invalidHeader }
+            if data[data.startIndex + cursor] == 0 {
+                throw AurumSFrameError.invalidHeader
+            }
             var v: UInt64 = 0
             for b in data[data.startIndex + cursor ..< data.startIndex + cursor + cLen] {
                 v = (v << 8) | UInt64(b)
+            }
+            if v < 8 {
+                throw AurumSFrameError.invalidHeader
             }
             ctr = v
             cursor += cLen
         }
         return (kid, ctr, cursor)
+    }
+
+    /// Pure RFC 9605 Section 4.4 raw frame encryption (Header || AES-256-GCM Ciphertext || 16B Tag, AAD = Header || metadata).
+    public static func sealRawRFC9605(
+        baseKey: Data,
+        kid: UInt64,
+        counter: UInt64,
+        plaintext: Data,
+        metadata: Data = Data()
+    ) throws -> Data {
+        let mat = deriveRFC9605(baseKey: baseKey, kid: kid)
+        let header = encodeRFC9605Header(kid: kid, counter: counter)
+        var aad = Data(capacity: header.count + metadata.count)
+        aad.append(header)
+        aad.append(metadata)
+        let nonce = try buildRFC9605Nonce(salt: mat.salt, counter: counter)
+        let sealed = try AES.GCM.seal(plaintext, using: mat.key, nonce: nonce, authenticating: aad)
+        var out = Data(capacity: header.count + sealed.ciphertext.count + 16)
+        out.append(header)
+        out.append(sealed.ciphertext)
+        out.append(sealed.tag)
+        return out
+    }
+
+    /// Pure RFC 9605 Section 4.4 raw frame decryption & authentication.
+    public static func openRawRFC9605(
+        baseKey: Data,
+        packet: Data,
+        metadata: Data = Data()
+    ) throws -> (kid: UInt64, counter: UInt64, plaintext: Data) {
+        let (kid, ctr, headerLen) = try decodeRFC9605Header(packet)
+        guard packet.count >= headerLen + 16 else { throw AurumSFrameError.frameTooShort }
+        let header = packet.subdata(in: 0..<headerLen)
+        let tagStart = packet.count - 16
+        let ciphertext = packet.subdata(in: headerLen..<tagStart)
+        let tag = packet.subdata(in: tagStart..<packet.count)
+        var aad = Data(capacity: header.count + metadata.count)
+        aad.append(header)
+        aad.append(metadata)
+        let mat = deriveRFC9605(baseKey: baseKey, kid: kid)
+        let nonce = try buildRFC9605Nonce(salt: mat.salt, counter: ctr)
+        let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+        let pt = try AES.GCM.open(box, using: mat.key, authenticating: aad)
+        return (kid, ctr, pt)
     }
 
     /// RFC 9605 Section 4.4.1 XOR Nonce construction (`salt XOR zero_pad_12B(CTR)`).

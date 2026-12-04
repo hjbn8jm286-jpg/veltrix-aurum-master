@@ -256,17 +256,23 @@ pub fn generate_liber_memoriae_pdf(
         page_num += 1;
     }
 
-    // Back cover & Spine colophon
+    // Back cover & Spine specification (full bleed 154x216mm -> 436.54x612.28pt)
+    let total_pages_with_back = page_streams.len() + 1;
+    let spine_mm = ((total_pages_with_back as f64) * 0.12 + 1.5).max(4.5);
     page_streams.push(format!(
-        "q 0.043 0.043 0.051 rg 0 0 420 595 re f Q\n\
-         BT 0.788 0.659 0.416 rg /F1 11 Tf 54 310 Td (COLOPHON & SPINE METADATA) Tj ET\n\
-         BT 0.90 0.88 0.84 rg /F1 9 Tf 54 285 Td (Pages: {} | Trim: 148x210mm A5 | Bleed: 3mm | Spine: {:.1}mm) Tj ET\n\
-         BT 0.90 0.88 0.84 rg /F1 9 Tf 54 265 Td (Generated offline by AURUM IV Rust Native Engine - Zero Python) Tj ET\n",
-        page_num,
-        (page_num as f64 * 0.12).max(4.0),
+        "q 0.043 0.043 0.051 rg 0 0 436.54 612.28 re f Q\n\
+         q 0.788 0.659 0.416 RG 0.5 w 8.50 8.50 419.53 595.28 re S Q\n\
+         BT 0.788 0.659 0.416 rg /F1 11 Tf 60 330 Td (BACK COVER & SPINE COLOPHON) Tj ET\n\
+         BT 0.90 0.88 0.84 rg /F1 9 Tf 60 305 Td (Pages: {} | Trim: 148x210mm A5 | Bleed: 3.0mm | Gutter: 18.0mm) Tj ET\n\
+         BT 0.90 0.88 0.84 rg /F1 9 Tf 60 285 Td (Spine: {:.2}mm (100gsm stock) | TrimBox: [8.50 8.50 428.03 603.78]) Tj ET\n\
+         BT 0.90 0.88 0.84 rg /F1 9 Tf 60 265 Td (Generated offline by AURUM IV Rust Native Engine - Zero Python) Tj ET\n",
+        total_pages_with_back,
+        spine_mm,
     ));
 
-    // Assemble valid PDF 1.4 binary with exact xref table
+    // Assemble valid PDF 1.4 binary with exact xref table and commercial print boxes:
+    // A5 trim = 148x210mm (419.53 x 595.28 pt), Bleed = 3mm (8.50 pt) on all sides
+    // MediaBox/BleedBox = [0 0 436.54 612.28], TrimBox/CropBox = [8.50 8.50 428.03 603.78]
     // Object 1 = Catalog, Object 2 = Pages, Object 3 = Font Helvetica
     // For each page i: Content obj = 4 + 2*i, Page obj = 5 + 2*i
     let mut pdf: Vec<u8> = Vec::new();
@@ -306,7 +312,12 @@ pub fn generate_liber_memoriae_pdf(
         push_obj(content_id, &cobj);
 
         let pobj = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 595] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>"
+            "<< /Type /Page /Parent 2 0 R \
+             /MediaBox [0 0 436.54 612.28] \
+             /BleedBox [0 0 436.54 612.28] \
+             /TrimBox [8.50 8.50 428.03 603.78] \
+             /CropBox [8.50 8.50 428.03 603.78] \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>"
         );
         push_obj(page_id, pobj.as_bytes());
     }
@@ -325,19 +336,110 @@ pub fn generate_liber_memoriae_pdf(
         .as_bytes(),
     );
 
-    let digest = hex_lower(&sha256_bytes(&pdf));
-    let preflight = json!({
+    let preflight = preflight_liber_memoriae_pdf(&pdf, title, couple_line, memories, letters, &[]);
+    (pdf, preflight)
+}
+
+/// Honest commercial print preflight for LIBER MEMORIAE (CIVITAS Chapter 12).
+/// Never equates "valid PDF 1.4 header" with commercial print readiness.
+pub fn preflight_liber_memoriae_pdf(
+    pdf: &[u8],
+    title: &str,
+    couple_label: &str,
+    memories: &[MemoryEntry],
+    letters: &[PrivateLetter],
+    images: &[(u32, u32, f64, f64)], // (width_px, height_px, print_width_mm, print_height_mm)
+) -> Value {
+    let text = String::from_utf8_lossy(pdf);
+    let pdf_header_1_4 = pdf.starts_with(b"%PDF-1.4");
+    let has_eof = text.contains("%%EOF");
+    let has_xref = text.contains("\nxref\n");
+    let has_bleed_box = text.contains("/BleedBox [0 0 436.54 612.28]");
+    let has_trim_box = text.contains("/TrimBox [8.50 8.50 428.03 603.78]");
+    let has_crop_box = text.contains("/CropBox [8.50 8.50 428.03 603.78]");
+    let has_cover = text.contains("AURUM IV  -  LIBER MEMORIAE") || text.contains(title);
+    let has_back_cover = text.contains("BACK COVER & SPINE COLOPHON");
+    let page_count = text.matches("/Type /Page ").count();
+    let spine_mm = ((page_count as f64) * 0.12 + 1.5).max(4.5);
+
+    let has_cjk_content = title.chars().any(|c| c as u32 > 0x2E80)
+        || couple_label.chars().any(|c| c as u32 > 0x2E80)
+        || memories.iter().any(|m| {
+            m.title.chars().any(|c| c as u32 > 0x2E80) || m.body.chars().any(|c| c as u32 > 0x2E80)
+        })
+        || letters.iter().any(|l| {
+            l.subject.chars().any(|c| c as u32 > 0x2E80) || l.body.chars().any(|c| c as u32 > 0x2E80)
+        });
+    let cjk_font_embedded = text.contains("/FontFile2") || text.contains("/CIDFontType2");
+
+    let mut min_effective_dpi: Option<f64> = None;
+    let mut low_dpi_images = 0usize;
+    for &(w_px, h_px, w_mm, h_mm) in images {
+        if w_mm > 0.0 && h_mm > 0.0 {
+            let dpi_x = (w_px as f64) / (w_mm / 25.4);
+            let dpi_y = (h_px as f64) / (h_mm / 25.4);
+            let eff = dpi_x.min(dpi_y);
+            min_effective_dpi = Some(match min_effective_dpi {
+                Some(prev) => prev.min(eff),
+                None => eff,
+            });
+            if eff < 300.0 {
+                low_dpi_images += 1;
+            }
+        }
+    }
+
+    let mut warnings: Vec<String> = Vec::new();
+    if has_cjk_content && !cjk_font_embedded {
+        warnings.push(
+            "CJK content detected without embedded TrueType/CIDFont subset (/FontFile2); \
+             pure-Rust builder uses Helvetica Type1 fallback. Commercial Chinese press requires \
+             embedded CJK TTF/OTF subset (or macOS CoreText PDF compositor)."
+                .to_string(),
+        );
+    }
+    if low_dpi_images > 0 {
+        warnings.push(format!(
+            "{low_dpi_images} image(s) below 300 DPI commercial print threshold (min={:.1} DPI)",
+            min_effective_dpi.unwrap_or(0.0)
+        ));
+    }
+
+    let pdf_structure_valid = pdf_header_1_4 && has_xref && has_eof && page_count >= 2;
+    let print_boxes_valid = has_bleed_box && has_trim_box && has_crop_box && has_cover && has_back_cover;
+    let press_ready = pdf_structure_valid
+        && print_boxes_valid
+        && (!has_cjk_content || cjk_font_embedded)
+        && low_dpi_images == 0;
+
+    let digest = hex_lower(&sha256_bytes(pdf));
+    json!({
         "format": "PDF-1.4",
+        "pdf_structure_valid": pdf_structure_valid,
+        "print_boxes_valid": print_boxes_valid,
+        "press_ready": press_ready,
+        "preflight_passed": press_ready,
         "page_count": page_count,
         "trim_mm": "148x210 (A5)",
         "bleed_mm": 3.0,
-        "spine_mm": ((page_count as f64) * 0.12).max(4.0),
+        "binding_gutter_mm": 18.0,
+        "outer_margin_mm": 12.0,
+        "spine_mm": (spine_mm * 100.0).round() / 100.0,
+        "has_cover": has_cover,
+        "has_back_cover": has_back_cover,
+        "has_bleed_box": has_bleed_box,
+        "has_trim_box": has_trim_box,
+        "has_crop_box": has_crop_box,
+        "has_cjk_content": has_cjk_content,
+        "cjk_font_embedded": cjk_font_embedded,
+        "images_checked": images.len(),
+        "low_dpi_images": low_dpi_images,
+        "min_effective_dpi": min_effective_dpi,
+        "warnings": warnings,
         "byte_size": pdf.len(),
         "sha256": digest,
-        "preflight_passed": true,
         "generator": "aurum-core-rust-native",
-    });
-    (pdf, preflight)
+    })
 }
 
 // ============================================================================

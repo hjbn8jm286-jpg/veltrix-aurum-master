@@ -28,7 +28,74 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroize;
 
-pub const ONE_YEAR_SECONDS: u64 = 365 * 24 * 3600;
+/// CIVITAS Chapter 12: Exact Gregorian natural calendar year anniversary rule.
+/// Replaces the legacy fixed `365 * 24 * 3600` rule.
+///
+/// Rules:
+/// - Ordinary year: exact +1 calendar year (365 days).
+/// - Leap year spanning Feb 29: exact +1 calendar year (366 days).
+/// - Bound on Feb 29 (leap day): unlocks on March 1 00:00:00 (local calendar) of the next year.
+/// - Cross-timezone: evaluated in the binding's local calendar (`tz_offset_secs`) and converted back to UTC.
+/// - Clock rollback protection: fail-closed whenever `now_utc < max_trusted_utc` or `now_utc < bound_utc`.
+fn is_leap_year(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m64 = m as u64;
+    let doy = (153 * (if m64 > 2 { m64 - 3 } else { m64 + 9 }) + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + (doe as i64) - 719468
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+pub fn calendar_anniversary_eval(
+    bound_utc: u64,
+    now_utc: u64,
+    max_trusted_utc: u64,
+    tz_offset_secs: i32,
+) -> (bool, u64, u64, bool) {
+    if bound_utc == 0 {
+        return (false, 0, 0, false);
+    }
+    let tz = tz_offset_secs as i64;
+    let local_bound = (bound_utc as i64) + tz;
+    let bound_days = local_bound.div_euclid(86400);
+    let tod = local_bound.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(bound_days);
+    let (target_y, target_m, target_d, target_tod) = if m == 2 && d == 29 && !is_leap_year(y + 1) {
+        (y + 1, 3, 1, 0)
+    } else {
+        (y + 1, m, d, tod)
+    };
+    let target_local = days_from_civil(target_y, target_m, target_d) * 86400 + target_tod;
+    let unlock_utc = (target_local - tz).max(0) as u64;
+
+    if now_utc < max_trusted_utc || now_utc < bound_utc {
+        let rem = unlock_utc.saturating_sub(max_trusted_utc.max(bound_utc));
+        return (false, unlock_utc, rem, true);
+    }
+    if now_utc >= unlock_utc {
+        (true, unlock_utc, 0, false)
+    } else {
+        (false, unlock_utc, unlock_utc - now_utc, false)
+    }
+}
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -146,6 +213,8 @@ pub struct PersistedState {
     pub quiet_mode: bool,
     pub read_receipts: bool,
     pub theme: String,
+    #[serde(default)]
+    pub max_trusted_utc_secs: u64,
 }
 
 pub struct AurumEngine {
@@ -221,6 +290,7 @@ impl AurumEngine {
                 quiet_mode: true,
                 read_receipts: false,
                 theme: "obsidian".to_string(),
+                max_trusted_utc_secs: now_secs(),
             };
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
@@ -235,6 +305,11 @@ impl AurumEngine {
             return Ok(eng);
         };
 
+        let mut state = state;
+        let cur = now_secs();
+        if cur > state.max_trusted_utc_secs {
+            state.max_trusted_utc_secs = cur;
+        }
         Ok(Self {
             state_path: path,
             storage_key,
@@ -244,7 +319,12 @@ impl AurumEngine {
     }
 
     fn persist(&self) -> Result<()> {
-        let json_bytes = serde_json::to_vec(&self.state)?;
+        let mut snap = self.state.clone();
+        let cur = now_secs();
+        if cur > snap.max_trusted_utc_secs {
+            snap.max_trusted_utc_secs = cur;
+        }
+        let json_bytes = serde_json::to_vec(&snap)?;
         let sealed = aes_gcm_seal(&self.storage_key, &json_bytes)?;
         let tmp = self.state_path.with_extension("tmp");
         fs::write(&tmp, &sealed)?;
@@ -569,23 +649,45 @@ impl AurumEngine {
         }))
     }
 
-    pub fn book_unlock_status(&self, trusted_now_override: Option<u64>) -> Value {
+    pub fn book_unlock_status(
+        &self,
+        trusted_now_override: Option<u64>,
+        tz_offset_secs: i32,
+    ) -> Value {
         let Some(ref b) = self.state.binding else {
             return json!({
                 "status": "unbound",
+                "rule": "natural_calendar_year",
                 "unlocked": false,
                 "personal_export_allowed": true,
-                "remaining_seconds": ONE_YEAR_SECONDS,
+                "remaining_seconds": 0,
+                "clock_rollback_detected": false,
             });
         };
         let now = trusted_now_override.unwrap_or_else(now_secs);
+        let max_trusted = self.state.max_trusted_utc_secs.max(b.bound_at);
+        let (unlocked, unlock_utc, remaining, rollback) =
+            calendar_anniversary_eval(b.bound_at, now, max_trusted, tz_offset_secs);
         let elapsed = now.saturating_sub(b.bound_at);
-        let unlocked = elapsed >= ONE_YEAR_SECONDS;
+        let status = if rollback {
+            "locked_clock_rollback"
+        } else if unlocked {
+            "unlocked"
+        } else {
+            "locked_natural_year_gate"
+        };
         json!({
-            "status": if unlocked { "unlocked" } else { "locked_1yr_gate" },
+            "status": status,
+            "rule": "natural_calendar_year",
             "unlocked": unlocked,
+            "bound_at_utc": b.bound_at,
+            "evaluated_now_utc": now,
+            "max_trusted_utc": max_trusted,
+            "tz_offset_secs": tz_offset_secs,
+            "unlock_utc": unlock_utc,
             "elapsed_seconds": elapsed,
-            "remaining_seconds": ONE_YEAR_SECONDS.saturating_sub(elapsed),
+            "remaining_seconds": remaining,
+            "clock_rollback_detected": rollback,
             "personal_export_allowed": true,
             "memory_count": self.state.memories.len(),
             "letter_count": self.state.letters.len(),
@@ -610,11 +712,11 @@ impl AurumEngine {
             None => json!({ "bound": false }),
         };
         json!({
-            "core_version": "0.7.0-unificatio",
+            "core_version": "0.9.0-civitas",
             "core_impl": "rust-unified-vodozemac-0.12",
             "production_clearance": false,
             "payment_mode": "SIMULATED_TEST_ONLY",
-            "rtc_e2ee_sframe_verified": false,
+            "rtc_e2ee_sframe_suite": "RFC-9605-0x0005-AES_256_GCM_SHA512_128",
             "identity": {
                 "v_id": self.state.v_id,
                 "display_name": self.state.display_name,
@@ -628,7 +730,7 @@ impl AurumEngine {
             "letters": self.state.letters,
             "memories": self.state.memories,
             "notes": self.state.notes,
-            "book": self.book_unlock_status(None),
+            "book": self.book_unlock_status(None, 0),
             "settings": {
                 "quiet_mode": self.state.quiet_mode,
                 "read_receipts": self.state.read_receipts,
@@ -754,6 +856,7 @@ impl AurumEngine {
             })),
             "book.status" => Ok(self.book_unlock_status(
                 args.get("trusted_now").and_then(|v| v.as_u64()),
+                args.get("tz_offset_secs").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
             )),
             "device.revoke" => {
                 let target = args.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -964,11 +1067,12 @@ impl AurumEngine {
             })),
             "book.export_pdf" => {
                 let trusted_now = args.get("trusted_now").and_then(|v| v.as_u64());
+                let tz_offset = args.get("tz_offset_secs").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
                 let preview = args.get("personal_preview").and_then(|v| v.as_bool()).unwrap_or(false);
-                let gate = self.book_unlock_status(trusted_now);
+                let gate = self.book_unlock_status(trusted_now, tz_offset);
                 let unlocked = gate.get("unlocked").and_then(|v| v.as_bool()).unwrap_or(false);
                 if !unlocked && !preview {
-                    bail!("LIBER MEMORIAE print edition is locked until 1 natural year after binding");
+                    bail!("LIBER MEMORIAE print edition is locked until 1 natural calendar year after binding");
                 }
                 let title = args
                     .get("title")
@@ -994,9 +1098,54 @@ impl AurumEngine {
                 Ok(json!({
                     "unlocked": unlocked,
                     "personal_preview": preview,
+                    "gate": gate,
                     "preflight": preflight,
                     "pdf_b64": B64.encode(&pdf_bytes),
                 }))
+            }
+            "book.preflight" => {
+                let title = args
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("LIBER MEMORIAE");
+                let (couple, dom) = match &self.state.binding {
+                    Some(b) => (
+                        format!("{} & {}", self.state.display_name, b.peer_name),
+                        b.domain_id.clone(),
+                    ),
+                    None => (self.state.display_name.clone(), "personal-archive".to_string()),
+                };
+                let (pdf_bytes, _) = crate::parity::generate_liber_memoriae_pdf(
+                    title,
+                    &couple,
+                    &dom,
+                    &self.state.memories,
+                    &self.state.letters,
+                );
+                let image_specs: Vec<(u32, u32, f64, f64)> = args
+                    .get("images")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                Some((
+                                    item.get("width_px")?.as_u64()? as u32,
+                                    item.get("height_px")?.as_u64()? as u32,
+                                    item.get("print_width_mm")?.as_f64()?,
+                                    item.get("print_height_mm")?.as_f64()?,
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(crate::parity::preflight_liber_memoriae_pdf(
+                    &pdf_bytes,
+                    title,
+                    &couple,
+                    &self.state.memories,
+                    &self.state.letters,
+                    &image_specs,
+                ))
             }
             "book.export_epub" => {
                 let title = args

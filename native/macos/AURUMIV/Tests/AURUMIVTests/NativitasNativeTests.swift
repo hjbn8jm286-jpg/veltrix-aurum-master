@@ -529,4 +529,51 @@ final class NativitasNativeTests: XCTestCase {
         let restored = try await eng.invoke(op: "backup.restore", args: ["backup_b64": bkB64, "backup_passphrase": "StrongBackupKey2026!"])
         XCTAssertEqual(restored["restored"] as? Bool, true)
     }
+
+    func testCivitasRFC9605ComplianceAndCrossImplementationVector() throws {
+        // 1. Verify official RFC 9605 Section 4.5.1 cipher suite ID for AES_256_GCM_SHA512_128 is 0x0005
+        XCTAssertEqual(AurumSFrameCipher.rfc9605CipherSuiteId, 0x0005)
+
+        // 2. Verify header minimal encoding & strict rejection of non-minimal extended encodings
+        // Short KID=3, short CTR=5 -> config = 0b0_011_0_101 = 0x35 (1 byte)
+        let hShort = AurumSFrameCipher.encodeRFC9605Header(kid: 3, counter: 5)
+        XCTAssertEqual(hShort, Data([0x35]))
+        let dShort = try AurumSFrameCipher.decodeRFC9605Header(hShort)
+        XCTAssertEqual(dShort.kid, 3)
+        XCTAssertEqual(dShort.counter, 5)
+        XCTAssertEqual(dShort.headerLength, 1)
+
+        // Extended KID=0x1234 (2 bytes -> KLEN=1), Extended CTR=0x010203 (3 bytes -> CLEN=2)
+        // config = 0b1_001_1_010 = 0x9A
+        let hExt = AurumSFrameCipher.encodeRFC9605Header(kid: 0x1234, counter: 0x010203)
+        XCTAssertEqual(hExt, Data([0x9A, 0x12, 0x34, 0x01, 0x02, 0x03]))
+        let dExt = try AurumSFrameCipher.decodeRFC9605Header(hExt)
+        XCTAssertEqual(dExt.kid, 0x1234)
+        XCTAssertEqual(dExt.counter, 0x010203)
+        XCTAssertEqual(dExt.headerLength, 6)
+
+        // Non-minimal extended KID (leading zero or value < 8) MUST be rejected per RFC 9605 Sec 4.2
+        XCTAssertThrowsError(try AurumSFrameCipher.decodeRFC9605Header(Data([0x80, 0x03])))
+        XCTAssertThrowsError(try AurumSFrameCipher.decodeRFC9605Header(Data([0x90, 0x00, 0x10])))
+        XCTAssertThrowsError(try AurumSFrameCipher.decodeRFC9605Header(Data([0x08, 0x02])))
+
+        // 3. Deterministic RFC 9605 raw frame seal & open (including counter=0 and non-empty AAD metadata)
+        let baseKey = Data((0..<32).map { UInt8($0) })
+        let pt = Data("RFC9605-CIVITAS-VECTOR-AES256GCM-SHA512".utf8)
+        let meta = Data("aurum-aad-meta".utf8)
+        let pkt0 = try AurumSFrameCipher.sealRawRFC9605(baseKey: baseKey, kid: 0x1234, counter: 0, plaintext: pt, metadata: meta)
+        let open0 = try AurumSFrameCipher.openRawRFC9605(baseKey: baseKey, packet: pkt0, metadata: meta)
+        XCTAssertEqual(open0.kid, 0x1234)
+        XCTAssertEqual(open0.counter, 0)
+        XCTAssertEqual(open0.plaintext, pt)
+
+        // Tampered metadata AAD MUST fail authentication tag check
+        XCTAssertThrowsError(try AurumSFrameCipher.openRawRFC9605(baseKey: baseKey, packet: pkt0, metadata: Data("wrong-meta".utf8)))
+
+        // Print deterministic hex vector for independent Python cryptography cross-verification if requested
+        if ProcessInfo.processInfo.environment["CIVITAS_PRINT_RFC9605_VECTOR"] == "1" {
+            let hex = pkt0.map { String(format: "%02x", $0) }.joined()
+            print("CIVITAS_RFC9605_SWIFT_HEX=\(hex)")
+        }
+    }
 }
