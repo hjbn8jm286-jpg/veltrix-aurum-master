@@ -55,6 +55,9 @@ public final class AurumAppStore: ObservableObject {
 
     public let ipc: CoreIPCClient
     public let dataDirectory: URL
+    public private(set) var rustBridge: AurumRustBridge?
+    @Published public var activeCoreBackend: String = "rust-xcframework-zero-python"
+    @Published public var zeroPythonMode: Bool = false
 
     public init(ipc: CoreIPCClient = CoreIPCClient(), dataDirectory: URL? = nil) {
         self.ipc = ipc
@@ -87,7 +90,8 @@ public final class AurumAppStore: ObservableObject {
         passphraseOverride: String? = nil,
         displayName: String = NSFullUserName().isEmpty ? "Traveler" : NSFullUserName(),
         relayURL: String? = nil,
-        fastKDF: Bool = false
+        fastKDF: Bool = false,
+        preferZeroPython: Bool = false
     ) async {
         isBooting = true
         errorMessage = nil
@@ -99,16 +103,34 @@ public final class AurumAppStore: ObservableObject {
             } else {
                 secret = try KeychainManager.loadOrCreateVaultSecret()
             }
+            let deviceLabel = Host.current().localizedName ?? "macOS Native"
+            let forceRustEnv = ProcessInfo.processInfo.environment["AURUM_ZERO_PYTHON"] == "1"
+
+            if preferZeroPython || forceRustEnv {
+                try await bootEmbeddedRustCore(secret: secret, displayName: displayName, deviceLabel: deviceLabel)
+                selectedTab = .chat
+                isBooting = false
+                return
+            }
+
             let effectiveRelay = relayURL ?? ProcessInfo.processInfo.environment["AURUM_RELAY_URL"]
-            let snap = try await ipc.start(
-                passphrase: secret,
-                dataDir: dataDirectory,
-                displayName: displayName,
-                deviceLabel: Host.current().localizedName ?? "macOS Native",
-                relayURL: effectiveRelay,
-                fastKDF: fastKDF
-            )
-            applySnapshot(snap)
+            do {
+                let snap = try await ipc.start(
+                    passphrase: secret,
+                    dataDir: dataDirectory,
+                    displayName: displayName,
+                    deviceLabel: deviceLabel,
+                    relayURL: effectiveRelay,
+                    fastKDF: fastKDF
+                )
+                zeroPythonMode = false
+                activeCoreBackend = "hybrid-stdio-ipc+rust-xcframework"
+                applySnapshot(snap)
+            } catch {
+                // Zero-Python resilience: if host Python runtime is absent, seamlessly run on
+                // statically linked Rust AurumCoreFFI.xcframework (vodozemac 0.12 Olm + AES-256-GCM).
+                try await bootEmbeddedRustCore(secret: secret, displayName: displayName, deviceLabel: deviceLabel)
+            }
             // Bound users land directly on Chat (Chapter 4.1)
             selectedTab = .chat
             isBooting = false
@@ -118,8 +140,66 @@ public final class AurumAppStore: ObservableObject {
         }
     }
 
+    private func bootEmbeddedRustCore(secret: String, displayName: String, deviceLabel: String) async throws {
+        let stateFile = dataDirectory.appendingPathComponent("aurum_rust_state.enc")
+        let bridge = try AurumRustBridge(
+            stateFile: stateFile,
+            passphrase: secret,
+            displayName: displayName,
+            deviceLabel: deviceLabel
+        )
+        self.rustBridge = bridge
+        self.zeroPythonMode = true
+        self.activeCoreBackend = "rust-xcframework-zero-python"
+        let snap = try await bridge.invoke(op: "core.snapshot")
+        applyRustSnapshot(snap, fallbackDeviceLabel: deviceLabel)
+    }
+
+    private func applyRustSnapshot(_ snap: [String: Any], fallbackDeviceLabel: String) {
+        if let idObj = snap["identity"] as? [String: Any] {
+            let vid = (idObj["v_id"] as? String) ?? "vid_rust"
+            let name = (idObj["display_name"] as? String) ?? "Traveler"
+            self.identity = AurumIdentity(
+                vid: vid,
+                displayName: name,
+                deviceId: "rust_\(vid.prefix(10))",
+                deviceLabel: fallbackDeviceLabel
+            )
+        }
+        if let bObj = snap["binding"] as? [String: Any], (bObj["bound"] as? Bool) == true {
+            let relId = (bObj["relationship_id"] as? String) ?? ""
+            let peerVid = (bObj["peer_vid"] as? String) ?? ""
+            let peerName = bObj["peer_name"] as? String
+            self.bindingStatus = AurumBindingStatus(
+                bound: true,
+                binding: AurumBinding(relationshipId: relId, peerVid: peerVid, peerDisplayName: peerName, boundAt: nil),
+                pendingInvites: []
+            )
+            self.safetyNumber = (bObj["safety_number"] as? String) ?? ""
+        } else {
+            self.bindingStatus = AurumBindingStatus(bound: false, binding: nil, pendingInvites: [])
+            self.safetyNumber = ""
+        }
+        if let book = snap["book"] as? [String: Any] {
+            let unlocked = (book["unlocked"] as? Bool) ?? false
+            self.bookEligibility = AurumBookEligibility(
+                unlocked: unlocked,
+                reason: unlocked ? "已满一个自然年，纪念书生成器已解锁。" : "建立 1:1 唯一连接满一个自然年后解锁一键纪念书。个人数据导出永不受限。",
+                daysRemaining: nil,
+                nextMilestoneUtc: nil,
+                unlockedEditions: []
+            )
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: snap, options: [.prettyPrinted, .sortedKeys]),
+           let jsonStr = String(data: data, encoding: .utf8) {
+            self.diagnosticsJSON = jsonStr
+        }
+    }
+
     public func shutdown() {
         ipc.stop()
+        rustBridge?.close()
+        rustBridge = nil
     }
 
     public func syncNow() async {
@@ -383,6 +463,13 @@ public final class AurumAppStore: ObservableObject {
 
     public func exportPersonalData(to url: URL) async {
         do {
+            if zeroPythonMode, let bridge = rustBridge {
+                let exp = try await bridge.invoke(op: "memory.export")
+                let data = try JSONSerialization.data(withJSONObject: exp, options: [.prettyPrinted, .sortedKeys])
+                try data.write(to: url, options: .atomic)
+                showBanner("个人数据已由 Rust 核心直接导出（零 Python、永不受一年限制）：\(url.lastPathComponent)")
+                return
+            }
             _ = try await ipc.call(method: "memory.export_personal", params: ["output_path": url.path])
             showBanner("个人数据已导出（永不受一年纪念书限制）：\(url.lastPathComponent)")
         } catch {

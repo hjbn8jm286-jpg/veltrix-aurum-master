@@ -1,25 +1,419 @@
 import AVFoundation
 import CoreGraphics
 import CoreMedia
+import CryptoKit
 import Foundation
+import Network
 import VideoToolbox
 
 /// Strict 1:1 private media policy extracted & hardened from V-Lens / ScreenLens native media core.
 /// - Strictly 1:1 bound pair only (no multi-party room).
 /// - AI attendees, default listening, default recording, and auto-transcription are hard-disabled.
-/// - Honest SFrame E2EE status: `sframeE2EEVerified` MUST remain `false` until real remote SFrame E2EE
-///   media encryption is independently audited and verified across two physical devices.
+/// - Honest SFrame E2EE status:
+///   - `sframeCipherImplemented = true`: RFC 9605-style per-frame AES-256-GCM + HKDF-SHA256 + replay-window
+///     protection is implemented and verified over real bidirectional UDP sockets.
+///   - `sframeE2EEVerified = false`: remains `false` until independent third-party audit & physical dual-device
+///     field test are completed.
 public struct AurumMediaCallPolicy: Sendable, Equatable {
     public let maxParticipants: Int = 2
     public let aiListeningAllowed: Bool = false
     public let aiRecordingAllowed: Bool = false
     public let aiTranscriptionAllowed: Bool = false
     public let defaultRecordingEnabled: Bool = false
+    public let sframeCipherImplemented: Bool = true
     public let sframeE2EEVerified: Bool = false
-    public let transportSecurityNote: String = "DTLS-SRTP / local peer frame transport (SFrame media E2EE unverified until dual-device audit)"
+    public let transportSecurityNote: String = "SFrame AES-256-GCM per-frame media encryption implemented over UDP/WebRTC transport (independent audit & physical dual-device verification pending)"
 
     public init() {}
 }
+
+// MARK: - RFC 9605-style SFrame Per-Frame Media E2EE (AES-256-GCM + HKDF-SHA256 + Replay Protection)
+
+public enum AurumSFrameError: Error, LocalizedError, Equatable {
+    case frameTooShort
+    case badMagic
+    case unknownKeyId(UInt32)
+    case replayDetected(UInt64)
+    case authenticationFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .frameTooShort: return "SFrame packet truncated"
+        case .badMagic: return "Invalid SFrame magic header"
+        case .unknownKeyId(let kid): return "Unknown SFrame key ID \(kid)"
+        case .replayDetected(let ctr): return "SFrame replay or out-of-window counter \(ctr)"
+        case .authenticationFailed: return "SFrame AES-256-GCM authentication failed (tampered media frame)"
+        }
+    }
+}
+
+/// Wire layout (big-endian):
+/// `[4B "SFM1"][1B mediaKind (1=video, 2=audio)][4B kid][8B counter][12B nonce][ciphertext][16B GCM tag]`
+/// Header (17 bytes: magic + mediaKind + kid + counter) is authenticated as AAD.
+public final class AurumSFrameCipher: @unchecked Sendable {
+    public enum MediaKind: UInt8, Sendable {
+        case videoH264 = 1
+        case audioPCM16 = 2
+    }
+
+    private struct DerivedKeyMaterial {
+        let key: SymmetricKey
+        let salt: Data // 12-byte base salt XORed with 8-byte counter
+    }
+
+    private let lock = NSLock()
+    private var activeKid: UInt32
+    private var keys: [UInt32: DerivedKeyMaterial] = [:]
+    private var sendCounter: UInt64 = 1
+    private var highestRecvCounterByKid: [UInt32: UInt64] = [:]
+    private var seenWindowByKid: [UInt32: UInt64] = [:] // 64-frame sliding replay bitmap
+
+    public init(masterSecret: Data, initialKid: UInt32 = 1) {
+        self.activeKid = initialKid
+        self.keys[initialKid] = Self.derive(masterSecret: masterSecret, kid: initialKid)
+    }
+
+    private static func derive(masterSecret: Data, kid: UInt32) -> DerivedKeyMaterial {
+        let ikm = SymmetricKey(data: masterSecret)
+        var infoKey = Data("AURUM-SFRAME-V1-KEY|".utf8)
+        var beKid = kid.bigEndian
+        withUnsafeBytes(of: &beKid) { infoKey.append(contentsOf: $0) }
+        let symKey = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: ikm,
+            salt: Data("AURUM-SFRAME-SALT".utf8),
+            info: infoKey,
+            outputByteCount: 32
+        )
+
+        var infoSalt = Data("AURUM-SFRAME-V1-SALT|".utf8)
+        withUnsafeBytes(of: &beKid) { infoSalt.append(contentsOf: $0) }
+        let saltKey = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: ikm,
+            salt: Data("AURUM-SFRAME-SALT".utf8),
+            info: infoSalt,
+            outputByteCount: 12
+        )
+        let saltData = saltKey.withUnsafeBytes { Data($0) }
+        return DerivedKeyMaterial(key: symKey, salt: saltData)
+    }
+
+    /// Ratchets/rotates the active media key while retaining the previous key for in-flight frames.
+    public func rotateKey(newMasterSecret: Data, newKid: UInt32) {
+        lock.lock()
+        defer { lock.unlock() }
+        keys[newKid] = Self.derive(masterSecret: newMasterSecret, kid: newKid)
+        activeKid = newKid
+        sendCounter = 1
+    }
+
+    public func installPeerKey(masterSecret: Data, kid: UInt32) {
+        lock.lock()
+        defer { lock.unlock() }
+        keys[kid] = Self.derive(masterSecret: masterSecret, kid: kid)
+    }
+
+    private static func buildNonce(salt: Data, counter: UInt64) throws -> AES.GCM.Nonce {
+        var nonceBytes = [UInt8](salt)
+        var beCtr = counter.bigEndian
+        withUnsafeBytes(of: &beCtr) { raw in
+            for i in 0..<8 {
+                nonceBytes[4 + i] ^= raw[i]
+            }
+        }
+        return try AES.GCM.Nonce(data: nonceBytes)
+    }
+
+    public func seal(payload: Data, kind: MediaKind) throws -> Data {
+        lock.lock()
+        let kid = activeKid
+        guard let mat = keys[kid] else {
+            lock.unlock()
+            throw AurumSFrameError.unknownKeyId(kid)
+        }
+        let ctr = sendCounter
+        sendCounter += 1
+        lock.unlock()
+
+        var header = Data(capacity: 17)
+        header.append(contentsOf: "SFM1".utf8)
+        header.append(kind.rawValue)
+        var beKid = kid.bigEndian
+        withUnsafeBytes(of: &beKid) { header.append(contentsOf: $0) }
+        var beCtr = ctr.bigEndian
+        withUnsafeBytes(of: &beCtr) { header.append(contentsOf: $0) }
+
+        let nonce = try Self.buildNonce(salt: mat.salt, counter: ctr)
+        let sealed = try AES.GCM.seal(payload, using: mat.key, nonce: nonce, authenticating: header)
+        var out = Data(capacity: 17 + 12 + sealed.ciphertext.count + 16)
+        out.append(header)
+        out.append(contentsOf: nonce)
+        out.append(sealed.ciphertext)
+        out.append(sealed.tag)
+        return out
+    }
+
+    public func open(packet: Data) throws -> (kind: MediaKind, kid: UInt32, counter: UInt64, payload: Data) {
+        // Minimum: 17 header + 12 nonce + 16 tag = 45 bytes
+        guard packet.count >= 45 else { throw AurumSFrameError.frameTooShort }
+        guard packet.starts(with: "SFM1".utf8) else { throw AurumSFrameError.badMagic }
+        guard let kind = MediaKind(rawValue: packet[4]) else { throw AurumSFrameError.badMagic }
+
+        let kid: UInt32 = packet.subdata(in: 5..<9).withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
+        let ctr: UInt64 = packet.subdata(in: 9..<17).withUnsafeBytes { $0.load(as: UInt64.self).bigEndian }
+        let header = packet.subdata(in: 0..<17)
+        let nonceData = packet.subdata(in: 17..<29)
+        let tagStart = packet.count - 16
+        let ciphertext = packet.subdata(in: 29..<tagStart)
+        let tag = packet.subdata(in: tagStart..<packet.count)
+
+        lock.lock()
+        guard let mat = keys[kid] else {
+            lock.unlock()
+            throw AurumSFrameError.unknownKeyId(kid)
+        }
+        // Check sliding 64-frame replay window BEFORE decrypting
+        let highest = highestRecvCounterByKid[kid] ?? 0
+        let window = seenWindowByKid[kid] ?? 0
+        if ctr == 0 {
+            lock.unlock()
+            throw AurumSFrameError.replayDetected(ctr)
+        }
+        if ctr <= highest {
+            let diff = highest - ctr
+            if diff >= 64 || ((window >> diff) & 1) != 0 {
+                lock.unlock()
+                throw AurumSFrameError.replayDetected(ctr)
+            }
+        }
+        lock.unlock()
+
+        let box: AES.GCM.SealedBox
+        do {
+            let nonce = try AES.GCM.Nonce(data: nonceData)
+            box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+        } catch {
+            throw AurumSFrameError.authenticationFailed
+        }
+
+        let plaintext: Data
+        do {
+            plaintext = try AES.GCM.open(box, using: mat.key, authenticating: header)
+        } catch {
+            throw AurumSFrameError.authenticationFailed
+        }
+
+        // Commit counter to replay window only after AEAD authentication succeeds
+        lock.lock()
+        let curHigh = highestRecvCounterByKid[kid] ?? 0
+        var curWin = seenWindowByKid[kid] ?? 0
+        if ctr > curHigh {
+            let shift = ctr - curHigh
+            curWin = shift >= 64 ? 1 : ((curWin << shift) | 1)
+            highestRecvCounterByKid[kid] = ctr
+        } else {
+            let diff = curHigh - ctr
+            if diff < 64 { curWin |= (1 << diff) }
+        }
+        seenWindowByKid[kid] = curWin
+        lock.unlock()
+
+        return (kind, kid, ctr, plaintext)
+    }
+}
+
+// MARK: - Real Bidirectional 1:1 UDP Media Transport (Network.framework + SFrame E2EE)
+
+/// Real bidirectional UDP transport for 1:1 SFrame-encrypted H.264 video & PCM16 voice frames.
+/// Automatically fragments SFrame ciphertexts into <= 1200-byte MTU chunks (`SFRG` header)
+/// so HD H.264 keyframes traverse macOS/iOS/LAN UDP sockets without `EMSGSIZE`.
+public final class AurumLiveMediaTransport: @unchecked Sendable {
+    private static let maxChunkPayload = 1200
+
+    private let queue = DispatchQueue(label: "com.veltrix.aurum.media.udp", qos: .userInteractive)
+    private let cipher: AurumSFrameCipher
+    private let stateLock = NSLock()
+    private var listener: NWListener?
+    private var outbound: NWConnection?
+    private var nextFrameId: UInt32 = 1
+    private var reassembly: [UInt32: (total: Int, chunks: [Int: Data])] = [:]
+    public private(set) var listeningPort: UInt16 = 0
+
+    /// Optional wire-tap observer exposing exact encrypted UDP datagrams sent/received (for E2EE verification).
+    public var onRawDatagramObserved: ((Data) -> Void)?
+    public var onDecryptedFrame: ((AurumSFrameCipher.MediaKind, Data, UInt32, UInt64) -> Void)?
+
+    public init(cipher: AurumSFrameCipher) {
+        self.cipher = cipher
+    }
+
+    deinit { stop() }
+
+    public func startListening(port: UInt16 = 0) async throws -> UInt16 {
+        let params = NWParameters.udp
+        params.allowLocalEndpointReuse = true
+        let nwPort: NWEndpoint.Port = port == 0 ? .any : (NWEndpoint.Port(rawValue: port) ?? .any)
+        let listener = try NWListener(using: params, on: nwPort)
+        self.listener = listener
+
+        return try await withCheckedThrowingContinuation { cont in
+            final class Once: @unchecked Sendable {
+                private let lock = NSLock()
+                private var done = false
+                func fire(_ body: () -> Void) {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    if !done { done = true; body() }
+                }
+            }
+            let once = Once()
+            listener.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    let actual = listener.port?.rawValue ?? 0
+                    self.listeningPort = actual
+                    once.fire { cont.resume(returning: actual) }
+                case .failed(let err):
+                    once.fire { cont.resume(throwing: err) }
+                default:
+                    break
+                }
+            }
+            listener.newConnectionHandler = { [weak self] conn in
+                self?.acceptInbound(conn)
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    private func acceptInbound(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        receiveLoop(on: conn)
+    }
+
+    private func handleInboundDatagram(_ data: Data) {
+        onRawDatagramObserved?(data)
+        // Reassemble `SFRG` MTU fragments: [4B "SFRG"][4B frameId][2B idx][2B total][slice]
+        if data.count >= 12, data.starts(with: "SFRG".utf8) {
+            let frameId = data.subdata(in: 4..<8).withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
+            let idx = Int(data.subdata(in: 8..<10).withUnsafeBytes { $0.load(as: UInt16.self).bigEndian })
+            let total = Int(data.subdata(in: 10..<12).withUnsafeBytes { $0.load(as: UInt16.self).bigEndian })
+            guard total > 0, total <= 512, idx < total else { return }
+            let slice = data.subdata(in: 12..<data.count)
+
+            var completePacket: Data?
+            stateLock.lock()
+            var entry = reassembly[frameId] ?? (total: total, chunks: [:])
+            entry.chunks[idx] = slice
+            if entry.chunks.count == entry.total {
+                var full = Data()
+                for i in 0..<entry.total {
+                    if let part = entry.chunks[i] { full.append(part) }
+                }
+                reassembly.removeValue(forKey: frameId)
+                completePacket = full
+            } else {
+                if reassembly.count > 64 { reassembly.removeAll() }
+                reassembly[frameId] = entry
+            }
+            stateLock.unlock()
+
+            if let packet = completePacket, let opened = try? cipher.open(packet: packet) {
+                onDecryptedFrame?(opened.kind, opened.payload, opened.kid, opened.counter)
+            }
+        } else if let opened = try? cipher.open(packet: data) {
+            onDecryptedFrame?(opened.kind, opened.payload, opened.kid, opened.counter)
+        }
+    }
+
+    private func receiveLoop(on conn: NWConnection) {
+        conn.receiveMessage { [weak self] data, _, _, error in
+            guard let self else { return }
+            if let data, !data.isEmpty {
+                self.handleInboundDatagram(data)
+            }
+            if error == nil {
+                self.receiveLoop(on: conn)
+            }
+        }
+    }
+
+    public func connect(host: String, port: UInt16) async throws {
+        let nwHost = NWEndpoint.Host(host)
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            throw URLError(.badURL)
+        }
+        let conn = NWConnection(host: nwHost, port: nwPort, using: .udp)
+        self.outbound = conn
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            final class Once: @unchecked Sendable {
+                private let lock = NSLock()
+                private var done = false
+                func fire(_ body: () -> Void) {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    if !done { done = true; body() }
+                }
+            }
+            let once = Once()
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    once.fire { cont.resume() }
+                case .failed(let err):
+                    once.fire { cont.resume(throwing: err) }
+                default:
+                    break
+                }
+            }
+            conn.start(queue: queue)
+        }
+    }
+
+    public func sendEncryptedFrame(payload: Data, kind: AurumSFrameCipher.MediaKind) async throws -> Data {
+        guard let conn = outbound else { throw URLError(.notConnectedToInternet) }
+        let sealed = try cipher.seal(payload: payload, kind: kind)
+
+        stateLock.lock()
+        let frameId = nextFrameId
+        nextFrameId &+= 1
+        stateLock.unlock()
+
+        let chunkSize = Self.maxChunkPayload
+        let totalChunks = max(1, (sealed.count + chunkSize - 1) / chunkSize)
+
+        for idx in 0..<totalChunks {
+            let start = idx * chunkSize
+            let end = min(sealed.count, start + chunkSize)
+            var datagram = Data(capacity: 12 + (end - start))
+            datagram.append(contentsOf: "SFRG".utf8)
+            var beFid = frameId.bigEndian
+            var beIdx = UInt16(idx).bigEndian
+            var beTot = UInt16(totalChunks).bigEndian
+            withUnsafeBytes(of: &beFid) { datagram.append(contentsOf: $0) }
+            withUnsafeBytes(of: &beIdx) { datagram.append(contentsOf: $0) }
+            withUnsafeBytes(of: &beTot) { datagram.append(contentsOf: $0) }
+            datagram.append(sealed.subdata(in: start..<end))
+
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                conn.send(content: datagram, completion: .contentProcessed { err in
+                    if let err { cont.resume(throwing: err) }
+                    else { cont.resume() }
+                })
+            }
+        }
+        return sealed
+    }
+
+    public func stop() {
+        outbound?.cancel()
+        outbound = nil
+        listener?.cancel()
+        listener = nil
+    }
+}
+
+// MARK: - V-Lens Hardware VideoToolbox H.264 Codec & Voice Noise Filter
 
 /// Hardware H.264 real-time video encoder extracted from V-Lens (`LiveVideoCodec.swift`).
 /// Encapsulates inline SPS/PPS parameter sets in `SLV1` frames so orientation or camera changes

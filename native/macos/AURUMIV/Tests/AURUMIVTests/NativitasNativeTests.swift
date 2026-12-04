@@ -172,6 +172,131 @@ final class NativitasNativeTests: XCTestCase {
         XCTAssertLessThan(maxAfter, 40)
     }
 
+    func testRealBidirectionalUDPMediaTransportWithSFrameE2EE() async throws {
+        // Shared session media secret negotiated over E2EE signaling channel
+        let keyV1 = Data((0..<32).map { UInt8(($0 * 11 + 7) & 0xFF) })
+        let keyV2 = Data((0..<32).map { UInt8(($0 * 19 + 3) & 0xFF) })
+
+        let aliceCipher = AurumSFrameCipher(masterSecret: keyV1, initialKid: 1)
+        let bobCipher = AurumSFrameCipher(masterSecret: keyV1, initialKid: 1)
+
+        // 1) Unit-level SFrame security checks: tamper rejection, replay rejection, key rotation
+        let sampleFrame = Data("SLV1-SECRET-H264-FRAME-PAYLOAD".utf8)
+        let sealed1 = try aliceCipher.seal(payload: sampleFrame, kind: .videoH264)
+        XCTAssertTrue(sealed1.starts(with: "SFM1".utf8))
+        XCTAssertNil(sealed1.range(of: Data("SLV1".utf8)), "Wire SFrame must never expose plaintext SLV1 header")
+
+        var tampered = sealed1
+        tampered[tampered.count - 5] ^= 0x01
+        XCTAssertThrowsError(try bobCipher.open(packet: tampered)) { err in
+            XCTAssertEqual(err as? AurumSFrameError, .authenticationFailed)
+        }
+
+        let opened1 = try bobCipher.open(packet: sealed1)
+        XCTAssertEqual(opened1.payload, sampleFrame)
+        XCTAssertEqual(opened1.kid, 1)
+        XCTAssertEqual(opened1.counter, 1)
+
+        // Replay of the exact valid packet must be rejected
+        XCTAssertThrowsError(try bobCipher.open(packet: sealed1)) { err in
+            XCTAssertEqual(err as? AurumSFrameError, .replayDetected(1))
+        }
+
+        // Key rotation (kid 1 -> kid 2)
+        aliceCipher.rotateKey(newMasterSecret: keyV2, newKid: 2)
+        bobCipher.installPeerKey(masterSecret: keyV2, kid: 2)
+        let sealedV2 = try aliceCipher.seal(payload: Data("ROTATED-KEY-FRAME".utf8), kind: .audioPCM16)
+        let openedV2 = try bobCipher.open(packet: sealedV2)
+        XCTAssertEqual(openedV2.kid, 2)
+        XCTAssertEqual(openedV2.payload, Data("ROTATED-KEY-FRAME".utf8))
+
+        // 2) Real bidirectional Network.framework UDP transport carrying SFrame-encrypted H.264 + PCM16
+        let txAlice = AurumLiveMediaTransport(cipher: AurumSFrameCipher(masterSecret: keyV1, initialKid: 1))
+        let txBob = AurumLiveMediaTransport(cipher: AurumSFrameCipher(masterSecret: keyV1, initialKid: 1))
+        defer {
+            txAlice.stop()
+            txBob.stop()
+        }
+
+        let portA = try await txAlice.startListening(port: 0)
+        let portB = try await txBob.startListening(port: 0)
+        XCTAssertGreaterThan(portA, 0)
+        XCTAssertGreaterThan(portB, 0)
+
+        try await txAlice.connect(host: "127.0.0.1", port: portB)
+        try await txBob.connect(host: "127.0.0.1", port: portA)
+
+        let bobGotVideo = expectation(description: "Bob received and decrypted real H.264 video over UDP")
+        let aliceGotAudio = expectation(description: "Alice received and decrypted real PCM16 audio over UDP")
+
+        var wireSawPlainSLV1 = false
+        var decodedCG: CGImage?
+        let decoder = AurumH264Decoder()
+
+        txBob.onRawDatagramObserved = { raw in
+            if raw.range(of: Data("SLV1".utf8)) != nil { wireSawPlainSLV1 = true }
+        }
+        txBob.onDecryptedFrame = { kind, payload, _, _ in
+            if kind == .videoH264, let pb = decoder.decode(payload), let img = decoder.makeCGImage(from: pb) {
+                decodedCG = img
+                bobGotVideo.fulfill()
+            }
+        }
+        txAlice.onDecryptedFrame = { kind, payload, _, _ in
+            if kind == .audioPCM16, payload.count == 960 {
+                aliceGotAudio.fulfill()
+            }
+        }
+
+        // Encode a real 320x240 H.264 frame via VideoToolbox and send over SFrame+UDP Alice -> Bob
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, 320, 240, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &pb)
+        let encoder = AurumH264Encoder()
+        let h264Packet = try XCTUnwrap(encoder.encode(try XCTUnwrap(pb), time: CMTime(value: 1, timescale: 30)))
+        _ = try await txAlice.sendEncryptedFrame(payload: h264Packet, kind: .videoH264)
+
+        // Filter real PCM16 voice frame via V-Lens VoiceNoiseFilter and send over SFrame+UDP Bob -> Alice
+        let filter = AurumVoiceNoiseFilter()
+        var pcm = [Int16](repeating: 1200, count: 480)
+        filter.processPCM16(&pcm, sampleRate: 48_000)
+        let audioData = pcm.withUnsafeBytes { Data($0) }
+        _ = try await txBob.sendEncryptedFrame(payload: audioData, kind: .audioPCM16)
+
+        await fulfillment(of: [bobGotVideo, aliceGotAudio], timeout: 5.0)
+        XCTAssertFalse(wireSawPlainSLV1, "Encrypted UDP wire must never contain plaintext SLV1 header")
+        XCTAssertEqual(decodedCG?.width, 320)
+        XCTAssertEqual(decodedCG?.height, 240)
+    }
+
+    @MainActor
+    func testMacOSAppStoreZeroPythonEnvironmentNativeBootAndExport() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aurum-zero-python-xctest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // Boot strictly in zero-Python mode (simulating clean macOS host with NO python3 installed)
+        let store = AurumAppStore(ipc: CoreIPCClient(coreRoot: tmpDir), dataDirectory: tmpDir)
+        await store.boot(
+            passphraseOverride: "ZeroPython-MacOS-Secret-2026",
+            displayName: "ZeroPython User",
+            preferZeroPython: true
+        )
+        XCTAssertNil(store.errorMessage)
+        XCTAssertFalse(store.isBooting)
+        XCTAssertTrue(store.zeroPythonMode)
+        XCTAssertEqual(store.activeCoreBackend, "rust-xcframework-zero-python")
+        XCTAssertFalse(store.ipc.isRunning, "Must spawn ZERO python3 subprocesses")
+        XCTAssertNotNil(store.identity)
+        XCTAssertFalse(store.bookEligibility.unlocked)
+
+        let exportFile = tmpDir.appendingPathComponent("zero_python_personal_export.json")
+        await store.exportPersonalData(to: exportFile)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: exportFile.path))
+
+        store.shutdown()
+    }
+
     func testCoreIPCClientRealBootInviteAndCleanShutdown() async throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("aurum-xctest-\(UUID().uuidString)", isDirectory: true)
