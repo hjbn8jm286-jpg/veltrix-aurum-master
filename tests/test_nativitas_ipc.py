@@ -45,7 +45,11 @@ class _IPCProc:
         except Exception:
             pass
         self.proc.terminate()
-        self.proc.wait(timeout=5)
+        try:
+            self.proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.communicate()
 
 
 class TestNativitasCoreIPC(unittest.TestCase):
