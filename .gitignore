@@ -6,6 +6,7 @@ __pycache__/
 *.bak
 .DS_Store
 .aurum-iv-data/
+.venv/
 /tmp/
 reports/*.tmp
 *.pem

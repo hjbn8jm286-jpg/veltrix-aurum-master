@@ -701,10 +701,10 @@ public final class AurumLiveMediaTransport: @unchecked Sendable {
         guard let conn = outbound else { throw URLError(.notConnectedToInternet) }
         let sealed = try cipher.seal(payload: payload, kind: kind)
 
-        stateLock.lock()
-        let frameId = nextFrameId
-        nextFrameId &+= 1
-        stateLock.unlock()
+        let frameId = stateLock.withLock {
+            defer { nextFrameId &+= 1 }
+            return nextFrameId
+        }
 
         let chunkSize = Self.maxChunkPayload
         let totalChunks = max(1, (sealed.count + chunkSize - 1) / chunkSize)

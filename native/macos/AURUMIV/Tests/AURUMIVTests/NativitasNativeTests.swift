@@ -352,6 +352,7 @@ final class NativitasNativeTests: XCTestCase {
         XCTAssertFalse(store.isBound)
         XCTAssertFalse(store.bookEligibility.unlocked)
 
+        XCTAssertTrue(store.ipc.isRunning, "The invite test needs the Python worker. Activate the project virtual environment first.")
         await store.createInvite(ttlHours: 24)
         XCTAssertNotNil(store.latestInvite?.inviteCode)
 

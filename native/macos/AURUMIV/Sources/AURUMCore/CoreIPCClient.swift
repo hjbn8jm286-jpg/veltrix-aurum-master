@@ -79,6 +79,15 @@ public final class CoreIPCClient: @unchecked Sendable {
     }
 
     private func resolvePythonExecutable() -> URL {
+        // Keep the venv path intact. Resolving its symlink would skip pyvenv.cfg
+        // and run the worker without the project's installed dependencies.
+        if let venv = ProcessInfo.processInfo.environment["VIRTUAL_ENV"], venv.hasPrefix("/") {
+            let interpreter = URL(fileURLWithPath: venv, isDirectory: true)
+                .appendingPathComponent("bin/python3")
+            if FileManager.default.isExecutableFile(atPath: interpreter.path) {
+                return interpreter
+            }
+        }
         let candidates = [
             "/opt/homebrew/bin/python3",
             "/usr/local/bin/python3",
