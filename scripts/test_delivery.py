@@ -73,7 +73,7 @@ def main():
         thread.start()
         try:
             addr = "http://127.0.0.1:%d" % server.server_address[1]
-            subprocess.run(["swift","test","-j","3","--filter","DeliveryTests"],
+            subprocess.run([sys.executable, str(ROOT/"scripts/mac_tests.py"),"DeliveryTests"],
                            cwd=ROOT/"native/macos/AURUMIV",check=True,
                            env=dict(os.environ,AURUM_TEST_RELAY=addr))
             assert not unexpected, "client attempted an unadvertised wait"

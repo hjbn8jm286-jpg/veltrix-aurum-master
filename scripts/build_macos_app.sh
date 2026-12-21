@@ -19,6 +19,8 @@ command -v swift >/dev/null 2>&1 || {
   exit 1
 }
 
+bash "$ROOT/scripts/build_aurum_xcframework.sh"
+
 echo "[1/4] Building native SwiftUI + AppKit + PDFKit + AVFoundation binary (release)..."
 (cd "$ROOT/native/macos/AURUMIV" && swift build -c release -j 3 --disable-index-store)
 
@@ -53,29 +55,12 @@ fi
 # the macOS app cannot depend on any HTML/CSS/JS UI assets.
 python3 -B "$ROOT/scripts/aurum_release.py" stage "$RES/AURUM-IV"
 
-# Ensure compiled Rust Apache-2.0 vodozemac 0.12 sidecar is bundled inside the .app.
-if [[ -x "$ROOT/native/bin/aurum-crypto-core" ]]; then
-  mkdir -p "$RES/AURUM-IV/native/bin"
-  cp "$ROOT/native/bin/aurum-crypto-core" "$RES/AURUM-IV/native/bin/"
-elif [[ -x "$ROOT/native/crypto-core/target/release/aurum-crypto-core" ]]; then
-  mkdir -p "$RES/AURUM-IV/native/bin"
-  cp "$ROOT/native/crypto-core/target/release/aurum-crypto-core" "$RES/AURUM-IV/native/bin/"
-fi
-
-# OPERA Prisma HOST_BRIDGE CLI (Universalis prisma-core) — full doc grant/revoke/migrate path.
+# Only use binaries compiled from this tree with locked dependencies.
 mkdir -p "$RES/OperaHost" "$RES/AURUM-IV/native/bin"
-OPERA_BRIDGE_SRC="$ROOT/native/macos/AURUMIV/Resources/OperaHost/prisma-opera-bridge"
-if [[ ! -x "$OPERA_BRIDGE_SRC" ]]; then
-  OPERA_BRIDGE_SRC="$HOME/Veltrix-Puritas/aurum-unitas/tools/prisma_opera_bridge/target/release/prisma-opera-bridge"
-fi
-if [[ -x "$OPERA_BRIDGE_SRC" ]]; then
-  cp -f "$OPERA_BRIDGE_SRC" "$RES/OperaHost/prisma-opera-bridge"
-  cp -f "$OPERA_BRIDGE_SRC" "$RES/AURUM-IV/native/bin/prisma-opera-bridge"
-  chmod +x "$RES/OperaHost/prisma-opera-bridge" "$RES/AURUM-IV/native/bin/prisma-opera-bridge"
-  echo "Bundled prisma-opera-bridge (HOST_BRIDGE) into app Resources/OperaHost"
-else
-  echo "WARNING: prisma-opera-bridge not found — OPERA Prisma host path will attest bridge=0" >&2
-fi
+install -m 755 "$ROOT/native/crypto-core/target/release/aurum-crypto-core" "$RES/AURUM-IV/native/bin/"
+BRIDGE="$ROOT/native/vendor/prisma-opera-bridge/target/release/prisma-opera-bridge"
+install -m 755 "$BRIDGE" "$RES/OperaHost/"
+install -m 755 "$BRIDGE" "$RES/AURUM-IV/native/bin/"
 
 echo "[4/4] Writing Info.plist ($SHORT-confluentia) with native macOS permissions..."
 cat > "$OUT/Contents/Info.plist" <<EOF
@@ -102,6 +87,14 @@ cat > "$OUT/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+for helper in aurum-crypto-core prisma-opera-bridge; do
+  if [[ "$helper" == aurum-crypto-core ]]; then
+    origin="$ROOT/native/crypto-core"
+  else
+    origin="$ROOT/native/vendor/prisma-opera-bridge"
+  fi
+  cmp "$origin/target/release/$helper" "$RES/AURUM-IV/native/bin/$helper"
+done
 python3 -B "$ROOT/scripts/aurum_release.py" audit "$OUT"
 echo "Built true native macOS app (unsigned, internal): $OUT"
 echo "WebKit linked: NO | Localhost HTTP UI: NO | Static HTML/CSS/JS bundled: NO"

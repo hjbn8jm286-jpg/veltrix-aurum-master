@@ -37,9 +37,11 @@ public final class OperaPrismaHostBridge: @unchecked Sendable {
                 .appendingPathComponent("Contents/Resources/OperaHost/prisma-opera-bridge"),
             Bundle.main.bundleURL
                 .appendingPathComponent("Contents/Resources/AURUM-IV/native/bin/prisma-opera-bridge"),
-            URL(fileURLWithPath: "/Users/dangzihao/Veltrix-AURUM-Master/native/macos/AURUMIV/Resources/OperaHost/prisma-opera-bridge"),
-            URL(fileURLWithPath: NSHomeDirectory())
-                .appendingPathComponent("Veltrix-Puritas/aurum-unitas/tools/prisma_opera_bridge/target/release/prisma-opera-bridge"),
+            URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("vendor/prisma-opera-bridge/target/release/prisma-opera-bridge"),
         ]
         for u in candidates where FileManager.default.isExecutableFile(atPath: u.path) {
             return u

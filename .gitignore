@@ -29,3 +29,6 @@ native/aurum-core/target/
 native/xcframework/
 __pycache__/
 *.pyc
+native/vendor/*/target/
+native/macos/AURUMIV/Resources/OperaHost/prisma-opera-bridge
+.test-tools/

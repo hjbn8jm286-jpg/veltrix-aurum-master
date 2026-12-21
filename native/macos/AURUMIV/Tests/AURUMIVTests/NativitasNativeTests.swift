@@ -49,6 +49,13 @@ final class NativitasNativeTests: XCTestCase {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }
 
+        // Never ask the user's login keychain for credentials during this test.
+        let savedPassphrase = ProcessInfo.processInfo.environment["AURUM_PASSPHRASE"]
+        setenv("AURUM_PASSPHRASE", UUID().uuidString, 1)
+        defer {
+            if let savedPassphrase { setenv("AURUM_PASSPHRASE", savedPassphrase, 1) }
+            else { unsetenv("AURUM_PASSPHRASE") }
+        }
         setenv("AURUM_DATA_DIR", base.path, 1)
         setenv("AURUM_ZERO_PYTHON", "1", 1)
         defer {

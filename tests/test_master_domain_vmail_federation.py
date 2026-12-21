@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import os
 import sys
 import tempfile
 import unittest
@@ -213,7 +214,7 @@ class VFederationInteropTests(unittest.TestCase):
         self.assertEqual(ad.public_discovery_listing(), [])
 
         # Cross-verify wire parity directly against the real Veltrix-Phase7/veltrix-federation Pulse builder!
-        fed_pulse_dir = Path("/Users/dangzihao/Veltrix-Phase7/veltrix-federation/pulse")
+        fed_pulse_dir = Path(os.environ.get("AURUM_PULSE_DIR", Path.home() / "Veltrix-Phase7/veltrix-federation/pulse"))
         if fed_pulse_dir.is_dir():
             sys.path.insert(0, str(fed_pulse_dir))
             try:

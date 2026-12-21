@@ -18,7 +18,7 @@ public enum ContinuumPhysicalMacRunner {
         let macId = env["AURUM_CONTINUUM_MAC_ID"] ?? "mac-physical-0"
         let padId = env["AURUM_CONTINUUM_PAD_ID"] ?? "pad-physical-0"
         let reportURL = URL(fileURLWithPath: env["AURUM_CONTINUUM_REPORT"]
-            ?? (NSHomeDirectory() + "/Veltrix-AURUM-Master/reports/continuum-qos-physical.json"))
+            ?? (NSTemporaryDirectory() + "/continuum-qos-physical.json"))
         let httpReport = env["AURUM_CONTINUUM_HTTP_REPORT"]
 
         let source = AurumCallMediaBridge()
@@ -31,7 +31,7 @@ public enum ContinuumPhysicalMacRunner {
         func log(_ s: String) {
             print(s)
             let line = s + "\n"
-            let url = URL(fileURLWithPath: NSHomeDirectory() + "/Veltrix-AURUM-Master/reports/continuum-mac-runner.log")
+            let url = reportURL.deletingLastPathComponent().appendingPathComponent("continuum-mac-runner.log")
             if let data = line.data(using: .utf8) {
                 if FileManager.default.fileExists(atPath: url.path),
                    let handle = try? FileHandle(forWritingTo: url) {

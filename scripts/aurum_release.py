@@ -1,6 +1,7 @@
 """Validate release inputs and stage only the Mac runtime payload."""
 from pathlib import Path
 import json
+import os
 import plistlib
 import re
 import shutil
@@ -19,9 +20,14 @@ MANIFEST = Path("manifests/aurum-iv.manifest.json")
 def verify():
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", SHORT) or not BUILD_NUMBER.isdigit():
         raise ValueError("Invalid product version")
+    expected = f"# AURUM IV · {CODE_NAME} {SHORT} ({BUILD_NUMBER})"
+    if (ROOT / "README.md").read_text().splitlines()[0] != expected:
+        raise ValueError("README release header mismatch")
     metadata = json.loads((ROOT / MANIFEST).read_text())
     if metadata["version"] != VERSION or metadata["crypto_profile"]["production_clearance"] is not False:
         raise ValueError("Manifest version or release gate mismatch")
+    if not metadata["summary"].startswith(f"AURUM IV {CODE_NAME} {SHORT}:"):
+        raise ValueError("Manifest summary mismatch")
     for path in [MAC / "Models.swift", IOS / "DesignTokens.swift"]:
         text = path.read_text()
         for field, value in dict(shortVersion=SHORT, buildNumber=BUILD_NUMBER, releaseName=VERSION, codeName=CODE_NAME).items():
@@ -73,6 +79,15 @@ def audit(app):
     for rel in payload():
         if (root / rel).read_bytes() != (ROOT / rel).read_bytes():
             raise ValueError(f"Runtime payload mismatch: {rel}")
+    helpers = [
+        root / "native/bin/aurum-crypto-core",
+        root / "native/bin/prisma-opera-bridge",
+        app / "Contents/Resources/OperaHost/prisma-opera-bridge",
+    ]
+    if any(not f.is_file() or not os.access(f, os.X_OK) for f in helpers):
+        raise ValueError("Missing or non-executable runtime helper")
+    if helpers[1].read_bytes() != helpers[2].read_bytes():
+        raise ValueError("OPERA helper copies differ")
     print(f"Runtime payload verified ({len(files)} files)")
 
 

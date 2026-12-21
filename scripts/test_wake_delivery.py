@@ -25,7 +25,7 @@ def main():
         worker.start()
         try:
             url = "http://127.0.0.1:%d" % server.server_address[1]
-            subprocess.run(["swift","test","-j","3","--filter","WakeFlowTests"],
+            subprocess.run([sys.executable, str(ROOT/"scripts/mac_tests.py"),"WakeFlowTests"],
                            cwd=ROOT/"native/macos/AURUMIV",check=True,
                            env=dict(os.environ,AURUM_TEST_RELAY=url))
             assert "ready" in states

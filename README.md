@@ -1,21 +1,25 @@
-# AURUM IV · CONFLUENTIA 0.8.7 (87)
+# AURUM IV · CONFLUENTIA 0.8.8 (88)
 
 Internal candidate for macOS and iPadOS. Production clearance remains false.
 The application release, the Rust ABI (0.8.0-confluentia), the CIVITAS core lineage
 (0.9.0) and the JUNXIS image version are independent. The Git tag names a historical
 commit. The current workspace includes additional changes.
 
-## Build and verify
+## 0.8.8 build and regression checks
 
-- Run `python3 -B scripts/aurum_release.py` to verify Apple product metadata,
-  manifest and shared probe source against `aurum_iv/__init__.py`.
-- Run `bash scripts/build_macos_app.sh` to create a fresh candidate under
-  `dist/candidates/0.8.7-87/`. Supply a new .app path to build again.
-  Existing signed bundles are preserved. Only runtime files on the allowlist are staged.
-- Run `python3 -B -m unittest tests.test_opera_local_probe tests.test_confluence_c1 tests.test_nativitas_ipc`
-  on a Mac with Xcode. Device installation, distribution signing and notarization
-  are separate operations.
-- Keep the older 0.8.0 build out of distribution pending review of its packaged demo databases.
+Apple Silicon Mac, Apple Command Line Tools or Xcode, Swift 6.3, Rust with Cargo and Python 3.13. Run from the project root.
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+python3.13 -m venv .test-tools/venv
+source .test-tools/venv/bin/activate
+python3 -m pip install -r requirements-test.txt
+bash scripts/check_macos.sh
+```
+
+This builds both helpers from the local sources, generates the three ARM64 FFI slices and builds and starts the app with isolated data. It checks the Rust, Python and Mac test suites plus two local relay scenarios. The initial run needs network access for missing dependencies. Without Xcode, mac_tests.py uses a pinned Swift corelibs XCTest checkout. Set AURUM_XCTEST_SOURCE to an existing checkout at that revision to reuse it. The iPad peer case requires Xcode and an iPad simulator and runs separately via scripts/test_apple_delivery.py after a simulator-ready build is prepared.
+
+For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `dist/candidates/0.8.8-88/AURUM IV.app`. Both shell commands accept a fresh .app path as their first argument for repeated builds. Existing bundles are preserved. Set AURUM_CARGO_OFFLINE=1 for cached Rust dependencies. This private build is for testing. The OPERA helper uses test-policy containers. Production clearance stays off.
 
 ## Foreground delivery and pairing in 0.8.7
 

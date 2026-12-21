@@ -102,6 +102,7 @@ struct PrivateClip: Identifiable, Sendable {
         return PrivateClip(kind:kind,file:file,seconds:min(duration,kind.seconds),bytes:size)
     }
 
+    @MainActor
     static func movie(_ source: ClipFile) async throws -> PrivateClip {
         defer { withExtendedLifetime(source) {} }
         let asset = ClipFile.asset(source.url)
@@ -116,10 +117,11 @@ struct PrivateClip: Identifiable, Sendable {
         session.metadata = []
         session.metadataItemFilter = .forSharing()
         try Task.checkCancellation()
+        let cancel: @MainActor @Sendable () -> Void = { session.cancelExport() }
         await withTaskCancellationHandler {
             await session.export()
         } onCancel: {
-            session.cancelExport()
+            Task { @MainActor in cancel() }
         }
         try Task.checkCancellation()
         guard session.status == .completed else { throw ClipError.export }

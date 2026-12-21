@@ -80,6 +80,7 @@ public final class CoreIPCClient: @unchecked Sendable {
 
     private func resolvePythonExecutable() -> URL {
         let candidates = [
+            ProcessInfo.processInfo.environment["VIRTUAL_ENV"].map { $0 + "/bin/python3" } ?? "",
             "/opt/homebrew/bin/python3",
             "/usr/local/bin/python3",
             "/usr/bin/python3",

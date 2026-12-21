@@ -1,10 +1,10 @@
 import Foundation
 
-/// Product version for the CONFLUENTIA macOS sync upgrade (aligned with iPad 0.8.7).
+/// Product version for the CONFLUENTIA macOS sync upgrade (aligned with iPad 0.8.8).
 public enum AurumProductInfo {
-    public static let shortVersion = "0.8.7"
-    public static let buildNumber = "87"
-    public static let releaseName = "0.8.7-confluentia"
+    public static let shortVersion = "0.8.8"
+    public static let buildNumber = "88"
+    public static let releaseName = "0.8.8-confluentia"
     public static let codeName = "CONFLUENTIA"
 }
 

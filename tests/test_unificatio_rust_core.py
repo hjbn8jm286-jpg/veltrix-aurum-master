@@ -23,7 +23,7 @@ from pathlib import Path
 from aurum_iv import SECURITY_POSTURE, VERSION
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DYLIB_PATH = REPO_ROOT / "native" / "aurum-core" / "target" / "aarch64-apple-darwin" / "release" / "libaurum_core.dylib"
+DYLIB_PATH = REPO_ROOT / "native" / "aurum-core" / "target" / "release" / "libaurum_core.dylib"
 XCF_PATH = REPO_ROOT / "native" / "xcframework" / "AurumCoreFFI.xcframework"
 
 
@@ -98,7 +98,7 @@ class TestUnificatioRustCoreConsistency(unittest.TestCase):
             self.assertGreater(lib_path.stat().st_size, 1_000_000)
 
     def test_security_posture_unificatio_honesty(self) -> None:
-        self.assertEqual(VERSION, "0.8.7-confluentia")
+        self.assertEqual(VERSION, "0.8.8-confluentia")
         self.assertFalse(SECURITY_POSTURE["production_clearance"])
         self.assertFalse(SECURITY_POSTURE["hardware_hsm"])
         self.assertEqual(SECURITY_POSTURE["vos_native_status"], "native-cli")

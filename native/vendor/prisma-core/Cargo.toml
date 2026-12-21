@@ -1,0 +1,27 @@
+[package]
+name = "prisma-core"
+version = "0.0.1"
+edition = "2021"
+description = "Independent Prisma Genesis 0.0.1 core. Not linked into the VOS mainline."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+default = ["std"]
+std = ["dep:getrandom"]
+
+[dependencies]
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = { version = "0.2", optional = true }
+hkdf = { version = "0.12", default-features = false }
+hmac = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+ciborium = "0.2"
+rmp-serde = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }

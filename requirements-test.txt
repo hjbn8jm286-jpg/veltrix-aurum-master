@@ -1,0 +1,5 @@
+cryptography==51.0.1
+pillow==13.0.0
+pypdf==7.4.2
+cffi==2.1.1
+pycparser==3.12

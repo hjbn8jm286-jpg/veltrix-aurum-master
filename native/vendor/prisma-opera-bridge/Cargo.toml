@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "prisma-opera-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Host-bridge OPERA↔Prisma Genesis adapter (not Native VOS EL0)"
+
+[[bin]]
+name = "prisma-opera-bridge"
+path = "src/main.rs"
+
+[dependencies]
+prisma-core = { path = "../prisma-core", default-features = true }
+sha2 = { version = "0.10", default-features = false }

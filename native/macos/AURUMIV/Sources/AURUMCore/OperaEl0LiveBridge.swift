@@ -17,26 +17,23 @@ public enum OperaEl0LiveBridge {
         }
     }
 
-    public static func reportURL() -> URL {
-        let candidates = [
-            URL(fileURLWithPath: NSHomeDirectory())
-                .appendingPathComponent("Veltrix-AURUM-Master/reports/opera-el0-native-live.json"),
-            Bundle.main.bundleURL
-                .appendingPathComponent("Contents/Resources/AURUM-IV/reports/opera-el0-native-live.json"),
-            URL(fileURLWithPath: "/Users/dangzihao/Veltrix-AURUM-Master/reports/opera-el0-native-live.json"),
-        ]
-        for u in candidates where FileManager.default.fileExists(atPath: u.path) {
-            return u
+    private static var projectRoot: URL {
+        if let root = ProcessInfo.processInfo.environment["AURUM_CORE_ROOT"], !root.isEmpty {
+            return URL(fileURLWithPath: root)
         }
-        return candidates[0]
+        return URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    public static func reportURL() -> URL {
+        projectRoot.appendingPathComponent("reports/opera-el0-native-live.json")
     }
 
     public static func probeScriptURL() -> URL {
-        URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent("Veltrix-AURUM-Master/scripts/opera_el0_native_live_probe.py")
+        projectRoot.appendingPathComponent("scripts/opera_el0_native_live_probe.py")
     }
 
-    /// Read last probe without spawning a VM.
     public static func readSnapshot() -> Snapshot {
         let url = reportURL()
         guard let data = try? Data(contentsOf: url),
