@@ -995,6 +995,22 @@ impl AurumEngine {
         None
     }
 
+    // Count the whole persisted queue, not only the next batch. No payloads
+    // or identifiers cross the UI boundary for the delivery summary.
+    fn pending_summary(&self) -> Value {
+        let (mut messages, mut attachments, mut updates) = (0usize, 0usize, 0usize);
+        for item in &self.state.outbox {
+            if item.get("upload").is_some_and(Value::is_object) {
+                attachments += 1;
+            } else if item["msg_id"].as_str().is_some_and(|id| self.state.delivery.contains_key(id)) {
+                messages += 1;
+            } else {
+                updates += 1;
+            }
+        }
+        json!({"messages": messages, "attachments": attachments, "updates": updates})
+    }
+
     pub fn invoke(&mut self, op: &str, args: &Value) -> Result<Value> {
         match op {
             "core.snapshot" => Ok(self.snapshot()),
@@ -1025,6 +1041,7 @@ impl AurumEngine {
                     "session_ready": self.state.olm_session_pickle.is_some(),
                 })),
                 "pending_count": self.state.outbox.len(),
+                "pending_summary": self.pending_summary(),
                 "quiet_mode": self.state.quiet_mode,
                 "quiet_hours": self.state.quiet_hours,
             })),
@@ -1126,11 +1143,12 @@ impl AurumEngine {
                     !eng.state.messages.iter().any(|m| m.msg_id == id && m.direction == "in") {
                     bail!("READ_RECEIPT_DISABLED_OR_INVALID");
                 }
-                if eng.state.read_sent.insert(id.to_string()) {
+                let queued = eng.state.read_sent.insert(id.to_string());
+                if queued {
                     let receipt = eng.seal_olm_envelope("read_receipt",id)?;
                     eng.state.outbox.push(receipt);
                 }
-                Ok(json!({"queued":true}))
+                Ok(json!({"queued":queued}))
             }),
             "delivery.pending" => Ok(json!({"envelopes":self.state.outbox.iter().take(32).collect::<Vec<_>>()})),
             "delivery.accept" => self.transaction(|eng| {

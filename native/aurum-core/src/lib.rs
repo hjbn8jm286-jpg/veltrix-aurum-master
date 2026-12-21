@@ -107,8 +107,11 @@ mod tests {
         let id = q["msg_id"].as_str().unwrap();
         let status = alice.invoke("delivery.status", &json!({})).unwrap();
         assert_eq!(status["pending_count"], 1);
+        assert_eq!(status["pending_summary"],json!({"messages":1,"attachments":0,"updates":0}));
         assert_eq!(status["binding"]["relationship_id"], rel);
-        assert_eq!(status.as_object().unwrap().len(), 4);
+        let mut keys = status.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(keys, ["binding", "pending_count", "pending_summary", "quiet_hours", "quiet_mode"]);
         assert!(status.get("messages").is_none() && status.get("outbox").is_none());
         let pending = json!("delivery.pending");
         let wire = alice.invoke(pending.as_str().unwrap(),&json!({})).unwrap()["envelopes"][0].clone();
@@ -137,8 +140,10 @@ mod tests {
         assert!(bob.invoke("delivery.read",&q).is_err());
         bob.invoke("delivery.accept",&ack).unwrap();
         bob.invoke("settings.update",&json!({"read_receipts":true})).unwrap();
-        bob.invoke("delivery.read",&q).unwrap();
-        bob.invoke("delivery.read",&q).unwrap();
+        assert_eq!(bob.invoke("delivery.read",&q).unwrap()["queued"],true);
+        assert_eq!(bob.invoke("delivery.read",&q).unwrap()["queued"],false);
+        assert_eq!(bob.invoke("delivery.status",&json!({})).unwrap()["pending_summary"],
+                   json!({"messages":0,"attachments":0,"updates":1}));
         assert_eq!(bob.snapshot()["pending_count"],1);
         let read=bob.invoke("delivery.pending",&json!({})).unwrap()["envelopes"][0].clone();
         alice.invoke("delivery.receive",&read).unwrap();
@@ -154,6 +159,8 @@ mod tests {
         assert!(!gallery.to_string().contains("cipher"));
         assert_eq!(alice.invoke("delivery.attachment",&file).unwrap()["attachment"]["mime_type"],"audio/mp4");
         assert_eq!(queued["msg_id"],file["msg_id"]);
+        assert_eq!(alice.invoke("delivery.status",&json!({})).unwrap()["pending_summary"],
+                   json!({"messages":0,"attachments":1,"updates":0}));
         assert!(queued["upload"]["cipher"].is_string());
         assert!(queued["upload"].get("file_key_b64").is_none());
         assert!(!queued.to_string().contains("audio/mp4"));

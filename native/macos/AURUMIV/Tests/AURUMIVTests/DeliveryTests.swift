@@ -3,6 +3,15 @@ import XCTest
 @testable import AURUMCore
 
 final class DeliveryTests: XCTestCase {
+    func testQueueSummaryFallback() {
+        let old = DeliverySummary(["pending_count":3])
+        XCTAssertEqual(old.total,3)
+        XCTAssertFalse(old.hasBreakdown)
+        XCTAssertFalse(DeliverySummary(["pending_count":1,"pending_summary":["messages":1]]).hasBreakdown)
+        XCTAssertFalse(DeliverySummary(["pending_count":1,"pending_summary":["messages":Int.max,"updates":0,"attachments":1]]).hasBreakdown)
+        XCTAssertFalse(DeliverySummary(["pending_count":3,"pending_summary":["messages":1,"updates":0,"attachments":1]]).hasBreakdown)
+    }
+
     @MainActor
     func testDeliveryEndpoints() async throws {
         for bad in ["http://192.0.2.1","http://localhost.example.org","https://a:b@relay.test","https://relay.test/?token=test","https://relay.test/other","file:///tmp/file"] {
@@ -94,7 +103,12 @@ final class DeliveryTests: XCTestCase {
         b.nativeRelay.read(id)
         XCTAssertFalse(b.readSent.contains(id))
         await b.updatePrefs(readReceipts:true)
+        b.nativeRelay.networkChanged(false)
+        let beforeRead = b.nativeRelay.pending
         b.nativeRelay.read(id)
+        b.nativeRelay.read(id)
+        XCTAssertEqual(b.nativeRelay.pending, beforeRead + 1, "Duplicate read must not add a phantom delivery")
+        b.nativeRelay.networkChanged(true)
         try await exchange { a.messages.last?.deliveryState == "read" }
         b.nativeRelay.networkChanged(false)
         let reply = await b.sendTextMessage("AURUM-return")
@@ -128,8 +142,31 @@ final class DeliveryTests: XCTestCase {
         a.shutdown()
         a = await boot("a")
         XCTAssertEqual(a.messages.last?.msgId,fileId)
+        let updates = a.nativeRelay.summary.updates
+        for number in 0..<34 {
+            let accepted = await a.sendTextMessage("AURUM-test-backlog-\(number)")
+            XCTAssertTrue(accepted)
+        }
+        let batch = Set(a.messages.suffix(34).map(\.msgId)).union([fileId])
+        XCTAssertEqual(batch.count,35)
+        let queued = a.nativeRelay.summary
+        XCTAssertTrue(queued.hasBreakdown)
+        XCTAssertEqual(queued.messages,34)
+        XCTAssertEqual(queued.attachments,1)
+        XCTAssertEqual(queued.total,35+updates)
+        a.shutdown()
+        XCTAssertEqual(a.nativeRelay.pending,0)
+        a = await boot("a")
+        XCTAssertEqual(a.nativeRelay.summary,queued)
+        XCTAssertFalse(a.nativeRelay.canRetry)
         a.nativeRelay.configure(endpoint,save:false)
-        try await exchange { a.messages.last?.deliveryState == "delivered" }
+        try await exchange {
+            a.nativeRelay.pending == 0 &&
+            a.messages.filter { batch.contains($0.msgId) && $0.deliveryState == "delivered" }.count == batch.count
+        }
+        let received = b.messages.map(\.msgId).filter { batch.contains($0) }
+        XCTAssertEqual(Set(received),batch)
+        XCTAssertEqual(received.count,batch.count)
         XCTAssertEqual(b.messages.filter { $0.msgId == fileId }.count,1)
         let saved = await b.downloadAttachment(msgId:fileId,outputDir:folder)
         XCTAssertEqual(saved,file)

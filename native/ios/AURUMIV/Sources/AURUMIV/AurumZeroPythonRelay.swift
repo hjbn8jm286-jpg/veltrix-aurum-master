@@ -18,6 +18,26 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
 }
 
+struct DeliverySummary: Equatable {
+    let total: Int
+    let messages: Int
+    let attachments: Int
+    let updates: Int
+    let hasBreakdown: Bool
+
+    init(_ status: [String:Any] = [:]) {
+        total = max(0, status["pending_count"] as? Int ?? 0)
+        let counts = status["pending_summary"] as? [String:Any]
+        if let text = counts?["messages"] as? Int, text >= 0, text <= total,
+           let files = counts?["attachments"] as? Int, files >= 0, files <= total - text,
+           let other = counts?["updates"] as? Int, other == total - text - files {
+            (messages, attachments, updates, hasBreakdown) = (text, files, other, true)
+        } else {
+            (messages, attachments, updates, hasBreakdown) = (0, 0, 0, false)
+        }
+    }
+}
+
 /// One instance per VITA vault. The relay handles ciphertext, never the vault key.
 @MainActor
 public final class AurumZeroPythonRelay: ObservableObject {
@@ -27,7 +47,28 @@ public final class AurumZeroPythonRelay: ObservableObject {
     @Published public private(set) var status = "未配置中继"
     @Published public private(set) var registered = false
     @Published public private(set) var busy = false
-    @Published public private(set) var pending = 0
+    @Published private(set) var summary = DeliverySummary()
+    public var pending: Int { summary.total }
+    var canRetry: Bool { !busy && !baseURL.isEmpty && !disconnected && !suspended }
+    var queueHint: String {
+        if pending == 0 { return "本机没有待发项。对方是否收到，请查看消息状态。" }
+        if baseURL.isEmpty { return "待发内容已保存在本机。请先设置中继地址。" }
+        if paused { return "投递已暂停。请检查配对和中继设置，再点重试。" }
+        if disconnected { return "当前离线。恢复网络后，应用会在前台自动补发。" }
+        if busy { return "正在同步。已确认的项目会从队列移除。" }
+        if retryAt != nil { return "连接中断，应用将在前台自动重试。" }
+        return "待发内容已保存在本机，重新打开应用后可继续发送。"
+    }
+    private func updateQueue(_ status: Object) {
+        let value = DeliverySummary(status)
+        if value != summary { summary = value }
+    }
+
+    private func refreshQueue() {
+        if let invoke, let status = try? invoke("delivery.status", [:]) {
+            updateQueue(status)
+        }
+    }
     private(set) var authDeviceId = ""
     private(set) var authVid = ""
     private var deviceToken = ""
@@ -116,7 +157,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
         refresh = nil
         authDeviceId = ""
         authVid = ""
-        pending = 0
+        summary = DeliverySummary()
         baseURL = ""
         failures = 0
         status = "未配置中继"
@@ -136,10 +177,11 @@ public final class AurumZeroPythonRelay: ObservableObject {
         suspended = useSystemServices && UIApplication.shared.applicationState == .background
         #endif
         self.invoke = engine
-        let link = try engine("delivery.status",[:])["binding"] as? Object
+        let state = try engine("delivery.status",[:])
+        let link = state["binding"] as? Object
         awaitingHandshake = link?["session_ready"] as? Bool == false
         self.refresh = refresh
-        pending = snap["pending_count"] as? Int ?? 0
+        updateQueue(state)
         configure(endpoint ?? UserDefaults.standard.string(forKey:preferencesKey) ?? "", save:false)
     }
 
@@ -418,6 +460,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
     }
 
     public func retry() {
+        guard canRetry else { return }
         paused = false
         failures = 0
         cursor = 0
@@ -510,7 +553,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
                 if !canWait || failures > 0 { fastDelivery = false }
                 if changed {
                     libraryRevision = UUID()
-                    pending = (try? engine("delivery.status",[:])["pending_count"] as? Int) ?? pending
+                    refreshQueue()
                     refresh?()
                 }
                 if newContent { notifyIfNeeded() }
@@ -519,7 +562,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
         }
         do {
             let snap = try engine("delivery.status",[:])
-            pending = snap["pending_count"] as? Int ?? 0
+            updateQueue(snap)
             guard let link = snap["binding"] as? Object, let domain = link["domain_id"] as? String,
                   let peer = link["peer_vid"] as? String, let relationship = link["relationship_id"] as? String else {
                 status = "等待配对"
@@ -623,7 +666,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
                 _ = try engine("delivery.accept",["msg_id":id])
                 changed = true
             }
-            pending = try engine("delivery.status",[:])["pending_count"] as? Int ?? 0
+            updateQueue(try engine("delivery.status",[:]))
             more = more || pending > 0
             failures = 0
             lastSuccess = Date()
@@ -765,14 +808,15 @@ public final class AurumZeroPythonRelay: ObservableObject {
     }
 
     func queued() {
-        pending += 1
+        refreshQueue()
         kick()
     }
 
     public func read(_ id: String) {
         guard let invoke else { return }
         do {
-            _ = try invoke("delivery.read",["msg_id":id])
+            let result = try invoke("delivery.read",["msg_id":id])
+            guard result["queued"] as? Bool != false else { refreshQueue(); return }
             refresh?()
             queued()
         } catch { status = "未发送已读回执" }
@@ -816,7 +860,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
         }
         _ = try engine("binding.bind",args)
         awaitingHandshake = args["domain_id"] != nil
-        if bootstrap && !awaitingHandshake { pending += 1 }
+        refreshQueue()
         libraryRevision = UUID()
         refresh?()
         kick()
@@ -831,6 +875,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
 public struct DeliveryBar: View {
     @ObservedObject var relay: AurumZeroPythonRelay
     @State private var settings = false
+    @State private var showingQueue = false
     @State private var address = ""
 
     public init(relay: AurumZeroPythonRelay) { self.relay = relay }
@@ -842,10 +887,36 @@ public struct DeliveryBar: View {
             Spacer()
             if relay.awaitingHandshake { Text("等待会话建立") }
             MediaShelfButton(relay:relay)
-            if relay.pending > 0 { Text("待发 \(relay.pending)") }
-            Button("重试") { relay.retry() }.disabled(relay.busy || relay.baseURL.isEmpty)
+            if relay.pending > 0 {
+                Button { showingQueue = true } label: {
+                    Label("待发 \(relay.pending)", systemImage:"tray.and.arrow.up")
+                        .monospacedDigit().fixedSize()
+                }.accessibilityHint("查看待发项目和重试状态")
+            }
+            Button("重试") { relay.retry() }.disabled(!relay.canRetry)
         }
         .font(.caption).padding(.horizontal).padding(.vertical,6)
+        .sheet(isPresented:$showingQueue) {
+            ScrollView {
+                VStack(alignment:.leading,spacing:18) {
+                    HStack {
+                        Text("发件箱").font(.title2.bold())
+                        Spacer()
+                        Button("完成") { showingQueue = false }
+                    }
+                    queueOverview
+                    if relay.baseURL.isEmpty {
+                        Text("返回聊天页，点左侧的连接状态即可设置中继。").font(.callout)
+                    } else {
+                        Button("立即重试") { relay.retry() }
+                            .buttonStyle(.borderedProminent).disabled(!relay.canRetry)
+                    }
+                }.padding(22)
+            }
+            #if os(macOS)
+            .frame(width:420,height:370)
+            #endif
+        }
         .sheet(isPresented:$settings) {
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
@@ -860,9 +931,7 @@ public struct DeliveryBar: View {
                     if relay.fastDelivery && relay.registered {
                         Label("支持前台新消息唤醒", systemImage:"bolt.fill").font(.caption)
                     }
-                    if relay.pending > 0 { Text("加密队列待发 \(relay.pending) 项，包含回执和会话确认。").font(.caption) }
-                    if let date = relay.lastSuccess { Text("上次同步 " + date.formatted()).font(.caption) }
-                    if let date = relay.retryAt { Text("下次尝试 " + date.formatted(date:.omitted,time:.standard)).font(.caption) }
+                    queueOverview
                     Toggle("后台收到新消息时提醒",isOn:Binding(get:{ relay.noticeEnabled },
                         set:{ enabled in Task { await relay.setNotices(enabled) } }))
                     Text("仅显示通用提示，12 秒内合并提醒。静谧模式和安静时段内不提醒。未接入远程推送。").font(.caption)
@@ -882,5 +951,38 @@ public struct DeliveryBar: View {
             .frame(width:540,height:620)
             #endif
         }
+    }
+
+    private var queueOverview: some View {
+        let counts = relay.summary
+        return VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Label("待发项目",systemImage:"tray.and.arrow.up").font(.headline)
+                Spacer()
+                if relay.busy { ProgressView().controlSize(.small) }
+                Text(String(counts.total)).font(.title3.bold().monospacedDigit())
+            }
+            if counts.total > 0 && counts.hasBreakdown {
+                Divider()
+                queueRow("消息和书信", "bubble.left", counts.messages)
+                queueRow("文件和媒体", "paperclip", counts.attachments)
+                queueRow("回执及其他更新", "arrow.triangle.2.circlepath", counts.updates)
+            }
+            Text(relay.queueHint).font(.callout).fixedSize(horizontal:false,vertical:true)
+            if let date = relay.retryAt {
+                Text("下次尝试 " + date.formatted(date:.omitted,time:.standard)).font(.caption)
+            }
+            if let date = relay.lastSuccess {
+                Text("上次同步 " + date.formatted()).font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(14).background(.quaternary,in:RoundedRectangle(cornerRadius:14))
+    }
+
+    private func queueRow(_ title:String, _ icon:String, _ value:Int) -> some View {
+        HStack {
+            Label(title,systemImage:icon)
+            Spacer()
+            Text(String(value)).monospacedDigit()
+        }.font(.subheadline).accessibilityElement(children:.combine)
     }
 }
