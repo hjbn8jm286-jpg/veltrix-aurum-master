@@ -897,11 +897,38 @@ class AurumClient:
             stationery = "ivory_parchment"
         now = utc_now()
         letter_id = "let_" + uuid.uuid4().hex[:14]
+        b = self._active_binding_required()
+        rel_id = b["relationship_id"]
+        title_clean = (title or "Untitled Letter").strip()[:120]
+        body_clean = body.strip()
+        from ..vmail_private.seal import open_letter_payload, seal_letter_payload
+
+        sealed_pt = canonical_json(
+            {
+                "title": title_clean,
+                "body": body_clean,
+                "stationery": stationery,
+                "handwriting_svg": handwriting_svg,
+                "deliver_at": deliver_at or None,
+                "sender_vid": self.vid,
+                "sender_name": self.display_name,
+                "sent_at": now,
+                "letter_id": letter_id,
+            }
+        )
+        vmail_ciphertext_b64, vmail_seal = seal_letter_payload(
+            sealed_pt, relationship_id=rel_id, letter_id=letter_id
+        )
+        # Sanity: sealed blob must open, and must not be plaintext JSON.
+        opened = open_letter_payload(vmail_ciphertext_b64, vmail_seal)
+        if opened != sealed_pt:
+            raise RuntimeError("vmail_seal_roundtrip_mismatch")
+
         payload = {
             "kind": "letter",
             "letter_id": letter_id,
-            "title": (title or "Untitled Letter").strip()[:120],
-            "body": body.strip(),
+            "title": title_clean,
+            "body": body_clean,
             "stationery": stationery,
             "deliver_at": deliver_at or None,
             "handwriting_svg": handwriting_svg,
@@ -909,10 +936,20 @@ class AurumClient:
             "sender_vid": self.vid,
             "sender_name": self.display_name,
             "sent_at": now,
+            # Opaque AEAD blob for V-Mail Private store (+ seal travels only inside Olm).
+            "vmail_ciphertext_b64": vmail_ciphertext_b64,
+            "vmail_seal": vmail_seal,
+            "vmail_crypto": "AES-256-GCM/v1",
         }
-        rel_id, mid, _ = self._send_encrypted_payload(payload)
+        rel_id, mid, envelopes = self._send_encrypted_payload(payload)
         self.store.save_letter(letter_id, rel_id, now, deliver_at, payload)
-        return {"letter_id": letter_id, "msg_id": mid, "relationship_id": rel_id, **payload}
+        return {
+            "letter_id": letter_id,
+            "msg_id": mid,
+            "relationship_id": rel_id,
+            "vmail_envelopes": envelopes,
+            **payload,
+        }
 
     def list_letters(self, relationship_id: Optional[str] = None) -> List[Dict[str, Any]]:
         rel_id = relationship_id or self._current_rel_id()

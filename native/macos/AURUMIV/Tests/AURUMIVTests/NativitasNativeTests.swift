@@ -39,8 +39,479 @@ final class NativitasNativeTests: XCTestCase {
         XCTAssertEqual(AurumMainTab.allCases.count, 4)
     }
 
+    @MainActor
+    func testDualModeVitaOperaVaultIsolationAndChooser() async throws {
+        XCTAssertEqual(AurumProductMode.allCases, [.vita, .opera])
+        XCTAssertEqual(AurumOperaTab.allCases.count, 5)
+
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aurum-dual-mode-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        setenv("AURUM_DATA_DIR", base.path, 1)
+        setenv("AURUM_ZERO_PYTHON", "1", 1)
+        defer {
+            unsetenv("AURUM_DATA_DIR")
+            unsetenv("AURUM_ZERO_PYTHON")
+        }
+
+        let store = AurumAppStore(dataDirectory: base)
+        store.rememberProductMode = false
+        store.needsModeChooser = true
+        store.productMode = nil
+
+        await store.enterProductMode(.vita)
+        let vitaDir = store.dataDirectory
+        XCTAssertTrue(vitaDir.path.contains("/modes/vita"), vitaDir.path)
+        XCTAssertEqual(store.productMode, .vita)
+        XCTAssertFalse(store.needsModeChooser)
+
+        store.addOperaWork(body: "should-not-persist-in-vita")
+        XCTAssertTrue(store.operaWorks.isEmpty, "VITA must not accept OPERA workspace writes")
+
+        await store.enterProductMode(.opera)
+        let operaDir = store.dataDirectory
+        XCTAssertTrue(operaDir.path.contains("/modes/opera"), operaDir.path)
+        XCTAssertNotEqual(vitaDir.path, operaDir.path)
+        XCTAssertEqual(store.productMode, .opera)
+        XCTAssertTrue(store.messages.isEmpty, "VITA messages must be wiped on OPERA enter")
+
+        store.addOperaWork(body: "opera-only")
+        XCTAssertEqual(store.operaWorks.count, 1)
+
+        let probe = store.probeCrossModeIsolation()
+        XCTAssertTrue(probe.ok, probe.detail)
+
+        store.returnToModeChooser()
+        XCTAssertTrue(store.needsModeChooser)
+        XCTAssertNil(store.productMode)
+        XCTAssertTrue(store.operaWorks.isEmpty)
+    }
+
+    func testDedicatedCallSignalSealOpenRoundtrip() throws {
+        let rel = "rel-test-\(UUID().uuidString)"
+        let safety = "AABBCCDDEEFF00112233445566778899AABBCCDDEEFF001122334455"
+        let key = AurumCallSignalChannel.deriveSignalKey(relationshipId: rel, safetyNumber: safety)
+        let offer = AurumCallSignalChannel.Offer(
+            host: "192.168.1.42",
+            mediaPort: 50123,
+            relationshipId: rel,
+            verified: false
+        )
+        let packet = try AurumCallSignalChannel.seal(offer: offer, key: key)
+        XCTAssertTrue(packet.starts(with: AurumCallSignalChannel.magic))
+        let opened = try XCTUnwrap(
+            AurumCallSignalChannel.open(packet: packet, key: key, expectedRelationshipId: rel)
+        )
+        XCTAssertEqual(opened.host, "192.168.1.42")
+        XCTAssertEqual(opened.mediaPort, 50123)
+        XCTAssertEqual(opened.relationshipId, rel)
+        XCTAssertEqual(opened.sframe, "RFC-9605-0x0005")
+        XCTAssertFalse(opened.verified)
+
+        let wrongKey = AurumCallSignalChannel.deriveSignalKey(relationshipId: rel, safetyNumber: "wrong")
+        XCTAssertThrowsError(
+            try AurumCallSignalChannel.open(packet: packet, key: wrongKey, expectedRelationshipId: rel)
+        )
+        let foreign = try AurumCallSignalChannel.open(
+            packet: packet,
+            key: key,
+            expectedRelationshipId: "other-rel"
+        )
+        XCTAssertNil(foreign)
+        XCTAssertNil(opened.ephemeralPublicB64)
+    }
+
+    @MainActor
+    func testPerCallMediaKeyAgreesAndIsNotTheSafetyNumberKey() throws {
+        let rel = "rel-v2"
+        let safety = "SAFETY-NUMBER"
+        let alice = Curve25519.KeyAgreement.PrivateKey()
+        let bob = Curve25519.KeyAgreement.PrivateKey()
+        let aliceView = try AurumCallMediaBridge.deriveEphemeralMaster(
+            relationshipId: rel,
+            safetyNumber: safety,
+            localPrivate: alice,
+            peerPublicRaw: bob.publicKey.rawRepresentation
+        )
+        let bobView = try AurumCallMediaBridge.deriveEphemeralMaster(
+            relationshipId: rel,
+            safetyNumber: safety,
+            localPrivate: bob,
+            peerPublicRaw: alice.publicKey.rawRepresentation
+        )
+        XCTAssertEqual(aliceView, bobView)
+        XCTAssertNotEqual(aliceView, AurumCallMediaBridge.deriveSharedMaster(relationshipId: rel, safetyNumber: safety))
+
+        let key = AurumCallSignalChannel.deriveSignalKey(relationshipId: rel, safetyNumber: safety)
+        let eph = alice.publicKey.rawRepresentation.base64EncodedString()
+        let offer = AurumCallSignalChannel.Offer(
+            host: "10.0.0.2",
+            mediaPort: 19001,
+            relationshipId: rel,
+            ephemeralPublicB64: eph
+        )
+        let packet = try AurumCallSignalChannel.seal(offer: offer, key: key)
+        let opened = try XCTUnwrap(AurumCallSignalChannel.open(packet: packet, key: key, expectedRelationshipId: rel))
+        XCTAssertEqual(opened.ephemeralPublicB64, eph)
+    }
+
+    func testLiberPressComposerCJKPressReady() throws {
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("liber-cjk-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: out) }
+        let result = try AurumLiberPressComposer.compose(
+            title: "纪念书 · 第一周年",
+            coupleLine: "旅人 & 唯一连接",
+            domainId: "op-test",
+            chapters: [
+                .init(title: "初遇", body: "在亿万人中，只接通你。Among billions, one connection.", kind: "MEMORIA"),
+                .init(title: "书信", body: "愿岁月静好。", kind: "LETTER"),
+            ],
+            outputURL: out
+        )
+        XCTAssertGreaterThanOrEqual(result.pageCount, 4)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: out.path))
+        // Highest-function bar: CJK commercial press must embed fonts and clear press_ready.
+        XCTAssertTrue(
+            result.cjkFontEmbedded,
+            "CoreText Liber press must embed CJK (FontFile2/CIDFont); warnings=\(result.warnings)"
+        )
+        XCTAssertTrue(result.pressReady, "CJK Liber press_ready must be true when fonts are embedded")
+    }
+
+    @MainActor
+    func testOperaEngineFullSurfacePrismaHostAndLifecycles() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aurum-opera-engine-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let engine = OperaEngine(root: base, sealPassphrase: "opera-full-surface-test")
+        let surface = engine.invoke("surface")
+        XCTAssertTrue(surface.contains("runtime=apple-host-opera"), surface)
+        XCTAssertTrue(surface.contains("clearance=false"), surface)
+
+        let est = engine.invoke("rel establish peer-b")
+        XCTAssertTrue(est.contains("REL_ESTABLISH"), est)
+        XCTAssertTrue(est.contains("phase=Active"), est)
+
+        let work = engine.invoke("work hello-opera")
+        XCTAssertTrue(work.contains("WORK_SEND"), work)
+
+        let doc = engine.invoke("doc import Spec|full body")
+        XCTAssertTrue(doc.contains("DOC_IMPORT"), doc)
+
+        let task = engine.invoke("task create Ship")
+        XCTAssertTrue(task.contains("TASK_CREATE"), task)
+        if let id = engine.state.tasks.first?.id {
+            XCTAssertTrue(engine.invoke("task accept \(id)").contains("ACCEPTED"))
+            XCTAssertTrue(engine.invoke("task deliver \(id)").contains("DELIVERED"))
+        }
+
+        let meet = engine.invoke("meet invite CongressA")
+        XCTAssertTrue(meet.contains("MEET_INVITE"), meet)
+        XCTAssertTrue(engine.invoke("meet join").contains("MEET_JOIN"))
+        XCTAssertTrue(engine.invoke("meet congress-check").contains("MEET_CONGRESS_CHECK"))
+
+        let vhub = engine.invoke("vhub native-create hub-task")
+        XCTAssertTrue(vhub.contains("VHUB_CREATE"), vhub)
+        if let hid = engine.state.vhubTasks.first?.id {
+            XCTAssertTrue(engine.invoke("vhub assign \(hid) peer-b").contains("VHUB_ASSIGN"))
+            XCTAssertTrue(engine.invoke("vhub result \(hid) ok").contains("VHUB_RESULT"))
+        }
+
+        XCTAssertTrue(engine.invoke("vtx reserve 3").contains("VTX_RESERVE"))
+        XCTAssertTrue(engine.invoke("vtx execute").contains("VTX_EXECUTE"))
+        XCTAssertTrue(engine.invoke("vtx settle").contains("VTX_SETTLE"))
+        XCTAssertTrue(engine.invoke("vtx probe-chat").contains("denied=1"))
+
+        XCTAssertTrue(engine.invoke("contract draft NDA").contains("CONTRACT_DRAFT"))
+        XCTAssertTrue(engine.invoke("contract sign").contains("CONTRACT_SIGN"))
+        XCTAssertTrue(engine.invoke("contract bind-settle").contains("CONTRACT_BIND_SETTLE"))
+
+        let attest = engine.invoke("prisma attest")
+        XCTAssertTrue(attest.contains("PRISMA_ATTEST"), attest)
+        XCTAssertTrue(attest.contains("native_vos=0") || attest.contains("native_vos=1"), attest)
+
+        // Federation RSFA host surface
+        let fedEst = engine.invoke("fed establish")
+        XCTAssertTrue(fedEst.contains("FED_ESTABLISH"), fedEst)
+        XCTAssertTrue(fedEst.contains("phase=established"), fedEst)
+        XCTAssertTrue(fedEst.contains("rsfa=1"), fedEst)
+        XCTAssertTrue(engine.invoke("fed treaty propose").contains("treaty=proposed"))
+        XCTAssertTrue(engine.invoke("fed treaty confirm").contains("phase=active"))
+        let enq = engine.invoke("fed enqueue offline-cipher-blob")
+        XCTAssertTrue(enq.contains("FED_ENQUEUE"), enq)
+        XCTAssertTrue(engine.invoke("fed queue").contains("pending=1"))
+        XCTAssertTrue(engine.invoke("fed drain").contains("drained=1"))
+        let probe = engine.invoke("fed bridge-probe")
+        XCTAssertTrue(probe.contains("FED_BRIDGE_PROBE"), probe)
+        XCTAssertTrue(probe.contains("always_on=0"), probe)
+        XCTAssertTrue(probe.contains("live_reachable=0"), probe)
+        XCTAssertTrue(probe.contains("ssh_gate=not_always_reachable"), probe)
+        XCTAssertTrue(probe.contains("local_listener_ready="), probe)
+
+        XCTAssertTrue(probe.contains("native_vos=0"), probe)
+
+        let ch31 = engine.invoke("chapter31 status")
+        XCTAssertTrue(ch31.contains("CHAPTER31"), ch31)
+        XCTAssertTrue(ch31.contains("hybrid_full_loop=PASS"), ch31)
+        XCTAssertTrue(ch31.contains("native_full_loop=NOT_PASS"), ch31)
+        XCTAssertTrue(ch31.contains("charter=NOT_PASS"), ch31)
+        XCTAssertTrue(ch31.contains("clearance=false"), ch31)
+        let bridgeExec = engine.invoke("bridge exec-status")
+        XCTAssertTrue(bridgeExec.contains("BRIDGE_EXEC"), bridgeExec)
+        XCTAssertTrue(bridgeExec.contains("always_on=0"), bridgeExec)
+        XCTAssertTrue(bridgeExec.contains("live_reachable=0"), bridgeExec)
+        XCTAssertTrue(bridgeExec.contains("ssh_gate=not_always_reachable"), bridgeExec)
+        XCTAssertTrue(bridgeExec.contains("local_listener_ready="), bridgeExec)
+
+
+        // Cold reload persistence
+        let engine2 = OperaEngine(root: base, sealPassphrase: "opera-full-surface-test")
+        XCTAssertEqual(engine2.state.relPhase, "Active")
+        XCTAssertFalse(engine2.state.works.isEmpty)
+        XCTAssertFalse(engine2.state.docs.isEmpty)
+        XCTAssertEqual(engine2.state.federation.phase, "active")
+        XCTAssertFalse(engine2.state.federation.domainId.isEmpty)
+    }
+
+    func testScreenCaptureSyntheticH264Encode() throws {
+        let packet = try AurumScreenCapture.encodeSyntheticFrame(width: 640, height: 360)
+        XCTAssertGreaterThan(packet.count, 32)
+        // SLV1 envelope used by AurumH264Encoder for in-band SPS/PPS.
+        XCTAssertTrue(
+            packet.starts(with: Data("SLV1".utf8)) || packet.contains(Data([0x00, 0x00, 0x00, 0x01])),
+            "screen share encode must produce H.264/SLV1 payload"
+        )
+    }
+
+    func testTimeCapsuleHonestGateAndSealedStore() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aurum-capsule-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let store = AurumTimeCapsuleStore(root: base, sealPassphrase: "capsule-seal-test-key")
+        let locked = AurumTimeCapsule(
+            relationshipId: "rel-1",
+            title: "未来的信",
+            message: "SECRET_BODY",
+            unlockAt: "2099-06-01T00:00:00Z",
+            senderVid: "vid-a",
+            senderName: "Alice"
+        )
+        _ = try store.upsert(locked)
+        let listed = store.list()
+        XCTAssertEqual(listed.count, 1)
+        let gate = listed[0].gated(at: ISO8601DateFormatter().date(from: "2098-01-01T00:00:00Z") ?? Date(timeIntervalSince1970: 0))
+        XCTAssertFalse(gate.unlocked)
+        XCTAssertNil(gate.visibleMessage)
+        let open = listed[0].gated(at: ISO8601DateFormatter().date(from: "2099-06-02T00:00:00Z") ?? Date())
+        XCTAssertTrue(open.unlocked)
+        XCTAssertEqual(open.visibleMessage, "SECRET_BODY")
+        XCTAssertTrue(listed[0].honestSecurityNote.contains("NOT cryptographic time-lock"))
+        XCTAssertEqual(listed[0].lockMode, "client_scheduled_hide")
+    }
+
+    func testConstellationDeterministicCatalogAndStars() {
+        let map1 = AurumConstellation.build(
+            relationshipId: "rel-demo",
+            localVid: "vid-b",
+            peerVid: "vid-a",
+            localDisplayName: "Alice",
+            peerDisplayName: "Bob",
+            starred: [
+                .init(memoryId: "m1", title: "rain walk", memoryDate: "2026-01-02", memoryType: "story"),
+            ]
+        )
+        let map2 = AurumConstellation.build(
+            relationshipId: "rel-demo",
+            localVid: "vid-a",
+            peerVid: "vid-b",
+            localDisplayName: "Bob",
+            peerDisplayName: "Alice",
+            starred: [
+                .init(memoryId: "m1", title: "rain walk", memoryDate: "2026-01-02", memoryType: "story"),
+            ]
+        )
+        XCTAssertTrue(map1.bound)
+        XCTAssertEqual(map1.catalogCode, map2.catalogCode)
+        XCTAssertEqual(map1.orbitAngleDeg, map2.orbitAngleDeg)
+        XCTAssertEqual(map1.binarySeparation, map2.binarySeparation)
+        XCTAssertEqual(map1.memoryStars.count, 1)
+        XCTAssertEqual(map1.memoryStars[0].x, map2.memoryStars[0].x)
+        XCTAssertEqual(map1.memoryStars[0].y, map2.memoryStars[0].y)
+        XCTAssertTrue(map1.catalogCode.hasPrefix("AIV-"))
+        XCTAssertNotEqual(
+            AurumConstellation.build(
+                relationshipId: "rel-other",
+                localVid: "vid-a",
+                peerVid: "vid-b",
+                localDisplayName: "A",
+                peerDisplayName: "B",
+                starred: []
+            ).catalogCode,
+            map1.catalogCode
+        )
+    }
+
+    @MainActor
+    func testContinuumHandoffPolicyAndSealedControl() throws {
+        let rel = "rel-continuum-\(UUID().uuidString)"
+        let safety = "CCDDEEFF00112233445566778899AABBCCDDEEFF0011223344556677"
+        let key = AurumCallSignalChannel.deriveSignalKey(relationshipId: rel, safetyNumber: safety)
+
+        let handoff = AurumContinuum.Handoff(
+            callId: "call-1",
+            relationshipId: rel,
+            fromDeviceId: "mac-a",
+            toDeviceId: "ipad-a",
+            host: "192.168.1.10",
+            mediaPort: 40001,
+            epoch: 1,
+            productMode: "vita"
+        )
+        let packet = try AurumCallSignalChannel.seal(message: .continuumHandoff(handoff), key: key)
+        let msg = try XCTUnwrap(
+            AurumCallSignalChannel.openControl(packet: packet, key: key, expectedRelationshipId: rel)
+        )
+        guard case .continuumHandoff(let opened) = msg else {
+            return XCTFail("expected continuum-handoff")
+        }
+        XCTAssertEqual(opened.toDeviceId, "ipad-a")
+        XCTAssertEqual(opened.epoch, 1)
+
+        let ok = AurumContinuum.evaluateHandoff(
+            opened,
+            localDeviceId: "ipad-a",
+            localProductMode: "vita",
+            authorizedDeviceIds: ["mac-a", "ipad-a"],
+            expectedRelationshipId: rel
+        )
+        XCTAssertEqual(ok, .accept(epoch: 2))
+
+        let crossMode = AurumContinuum.evaluateHandoff(
+            opened,
+            localDeviceId: "ipad-a",
+            localProductMode: "opera",
+            authorizedDeviceIds: ["mac-a", "ipad-a"],
+            expectedRelationshipId: rel
+        )
+        XCTAssertEqual(crossMode, .reject(reason: "cross_mode_forbidden"))
+
+        let third = AurumContinuum.evaluateHandoff(
+            opened,
+            localDeviceId: "stranger",
+            localProductMode: "vita",
+            authorizedDeviceIds: ["mac-a", "ipad-a"],
+            expectedRelationshipId: rel
+        )
+        XCTAssertEqual(third, .reject(reason: "not_target_device"))
+
+        let epoch0 = AurumCallMediaBridge.deriveSharedMaster(relationshipId: rel, safetyNumber: safety)
+        let epoch1 = AurumContinuum.deriveEpochMaster(relationshipId: rel, safetyNumber: safety, epoch: 1)
+        XCTAssertNotEqual(epoch0, epoch1)
+
+        let rekeyMs = AurumContinuum.QoS.measureRekeyMs(relationshipId: rel, safetyNumber: safety, epoch: 2)
+        XCTAssertLessThanOrEqual(rekeyMs, AurumContinuum.QoS.rekeyBudgetMs)
+        let fail = AurumContinuum.QoS.evaluate(
+            .init(acceptMs: 9_999, roundtripMs: 50, rekeyMs: 1, scope: .loopback)
+        )
+        XCTAssertFalse(fail.passed)
+    }
+
+    @MainActor
+    func testContinuumLoopbackQoSCertified() async throws {
+        setenv("AURUM_CONTINUUM_LOOPBACK", "1", 1)
+        defer { unsetenv("AURUM_CONTINUUM_LOOPBACK") }
+
+        let rel = "rel-continuum-qos-\(UUID().uuidString)"
+        let safety = "AABBCCDDEEFF00112233445566778899AABBCCDDEEFF001122334455"
+        let callId = "call-qos-\(UUID().uuidString)"
+        let macId = "mac-qos-\(UUID().uuidString)"
+        let padId = "pad-qos-\(UUID().uuidString)"
+
+        let source = AurumCallMediaBridge()
+        let target = AurumCallMediaBridge()
+        defer {
+            Task { @MainActor in
+                await source.stop()
+                await target.stop()
+            }
+        }
+
+        source.configureContinuum(
+            callId: callId,
+            localDeviceId: macId,
+            productMode: "vita",
+            authorizedDeviceIds: [macId, padId]
+        )
+        target.configureContinuum(
+            callId: callId,
+            localDeviceId: padId,
+            productMode: "vita",
+            authorizedDeviceIds: [macId, padId]
+        )
+
+        await source.start(relationshipId: rel, safetyNumber: safety, listenPort: 0)
+        await target.start(relationshipId: rel, safetyNumber: safety, listenPort: 0)
+        XCTAssertTrue(source.active)
+        XCTAssertTrue(target.active)
+        XCTAssertTrue(
+            ["dedicated-udp", "dedicated-local"].contains(source.signalingChannel),
+            source.signalingChannel
+        )
+        XCTAssertTrue(
+            ["dedicated-udp", "dedicated-local"].contains(target.signalingChannel),
+            target.signalingChannel
+        )
+
+        try await source.connectPeer(host: "127.0.0.1", port: target.listeningPort)
+        try await target.connectPeer(host: "127.0.0.1", port: source.listeningPort)
+
+        XCTAssertTrue(source.announceContinuumHandoff(toDeviceId: padId))
+
+        let deadline = Date().addingTimeInterval(8)
+        while target.continuumAcceptLatencyMs == 0, Date() < deadline {
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+        while source.continuumRoundtripLatencyMs == 0, Date() < deadline {
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+
+        XCTAssertGreaterThan(target.continuumAcceptLatencyMs, 0, "target accept_ms must be measured")
+        XCTAssertGreaterThan(source.continuumRoundtripLatencyMs, 0, "source roundtrip_ms must be measured")
+        XCTAssertLessThanOrEqual(
+            target.continuumRekeyLatencyMs,
+            AurumContinuum.QoS.rekeyBudgetMs,
+            "rekey_ms must stay within ≤300ms budget"
+        )
+        XCTAssertFalse(source.active, "source media must revoke after accept")
+        XCTAssertTrue(target.active)
+
+        let sample = AurumContinuum.QoS.Sample(
+            acceptMs: target.continuumAcceptLatencyMs,
+            roundtripMs: source.continuumRoundtripLatencyMs,
+            rekeyMs: target.continuumRekeyLatencyMs,
+            scope: .loopback
+        )
+        let verdict = AurumContinuum.QoS.evaluate(sample)
+        XCTAssertTrue(
+            verdict.passed,
+            "loopback CONTINUUM QoS must pass budgets · \(verdict.summary)"
+        )
+        XCTAssertTrue(
+            target.continuumQosLine.contains("PASS") || source.continuumQosLine.contains("PASS"),
+            "qos lines: target=\(target.continuumQosLine) source=\(source.continuumQosLine)"
+        )
+    }
+
+
     func testDirectSwiftToRustFFIVodozemacOlmZeroPython() async throws {
-        XCTAssertEqual(AurumRustBridge.abiVersion, "0.7.0-unificatio")
+        XCTAssertEqual(AurumRustBridge.abiVersion, "0.8.0-confluentia")
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("aurum-rust-ffi-xctest-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -273,6 +744,47 @@ final class NativitasNativeTests: XCTestCase {
     }
 
     @MainActor
+    func testAurumCallMediaBridgeLoopbackDecodesRemoteVideo() async throws {
+        let rel = "rel-call-bridge-\(UUID().uuidString)"
+        let safety = "1111 2222 3333 4444 5555 6666"
+        let alice = AurumCallMediaBridge()
+        let bob = AurumCallMediaBridge()
+        defer {
+            Task { @MainActor in
+                await alice.stop()
+                await bob.stop()
+            }
+        }
+
+        await alice.start(relationshipId: rel, safetyNumber: safety, listenPort: 0)
+        await bob.start(relationshipId: rel, safetyNumber: safety, listenPort: 0)
+        XCTAssertTrue(alice.active)
+        XCTAssertTrue(bob.active)
+        XCTAssertGreaterThan(alice.listeningPort, 0)
+        XCTAssertGreaterThan(bob.listeningPort, 0)
+        XCTAssertFalse(alice.policy.sframeE2EEVerified)
+
+        try await alice.connectPeer(host: "127.0.0.1", port: bob.listeningPort)
+        try await bob.connectPeer(host: "127.0.0.1", port: alice.listeningPort)
+
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, 320, 240, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &pb)
+        let encoder = AurumH264Encoder()
+        let packet = try XCTUnwrap(encoder.encode(try XCTUnwrap(pb), time: CMTime(value: 2, timescale: 30), framesPerSecond: 8))
+
+        let deadline = Date().addingTimeInterval(6)
+        alice.sendEncodedVideoFrame(packet)
+        while bob.remotePreviewImage == nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let remote = try XCTUnwrap(bob.remotePreviewImage, "Bridge must decode inbound SFrame H.264 into remotePreviewImage")
+        XCTAssertEqual(remote.width, 320)
+        XCTAssertEqual(remote.height, 240)
+        XCTAssertGreaterThan(bob.framesRecv, 0)
+        XCTAssertGreaterThan(alice.framesSent, 0)
+    }
+
+    @MainActor
     func testMacOSAppStoreZeroPythonEnvironmentNativeBootAndExport() async throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("aurum-zero-python-xctest-\(UUID().uuidString)", isDirectory: true)
@@ -320,7 +832,7 @@ final class NativitasNativeTests: XCTestCase {
         XCTAssertEqual(snap["localhost_http_ui_server"] as? Bool, false)
 
         let diag = try await client.call(method: "diagnostics.get")
-        XCTAssertEqual(diag["version"] as? String, "0.7.0-unificatio")
+        XCTAssertEqual(diag["version"] as? String, AurumProductInfo.releaseName)
         XCTAssertEqual(diag["webview_used"] as? Bool, false)
         XCTAssertEqual(diag["localhost_http_ui_server"] as? Bool, false)
 

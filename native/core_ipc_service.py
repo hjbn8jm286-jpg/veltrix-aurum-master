@@ -20,6 +20,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -262,7 +263,8 @@ class NativeCoreIPCServer:
         b = status["binding"]
         rel_id = b["relationship_id"]
         peer_vid = b["peer_vid"]
-        assert self.memory_engine and self.collab and self.payments and self.vmail
+        if not (self.memory_engine and self.collab and self.payments and self.vmail):
+            raise RuntimeError("relationship_engines_not_initialized")
         self.memory_engine.register_relationship_members(rel_id, client.vid, peer_vid)
         self.collab.register_relationship(rel_id, client.vid, peer_vid)
         self.payments.register_relationship(rel_id, client.vid, peer_vid)
@@ -276,9 +278,8 @@ class NativeCoreIPCServer:
             )
             self.vmail.provision_private_domain(
                 relationship_id=rel_id,
-                domain_slug=dom.domain_slug,
-                vid_a=dom.vid_a,
-                vid_b=dom.vid_b,
+                vid_a=getattr(dom, "member_a_vid", None) or getattr(dom, "vid_a", client.vid),
+                vid_b=getattr(dom, "member_b_vid", None) or getattr(dom, "vid_b", peer_vid),
             )
         return b
 
@@ -394,6 +395,8 @@ class NativeCoreIPCServer:
                 return self._cmd_memory_delete(params)
             if method == "memory.export_personal":
                 return self._cmd_export_personal(params)
+            if method == "constellation.get":
+                return self.client.get_constellation(params.get("relationship_id"))
 
             # LIBER MEMORIAE
             if method == "book.status":
@@ -440,6 +443,8 @@ class NativeCoreIPCServer:
                 return self._cmd_payments_summary()
             if method == "payments.create_simulated":
                 return self._cmd_payments_create(params)
+            if method == "payments.create_licensed_checkout":
+                return self._cmd_payments_licensed_checkout(params)
 
             # Security, Devices, Prefs, Backup, Diagnostics
             if method == "security.verify":
@@ -450,6 +455,12 @@ class NativeCoreIPCServer:
                 return self._require_init().update_quiet_prefs(params.get("updates", {}))
             if method == "backup.export":
                 return self._cmd_backup_export(params)
+            if method == "backup.restore":
+                return self._cmd_backup_restore(params)
+            if method == "capsule.create":
+                return self._cmd_capsule_create(params)
+            if method == "capsule.list":
+                return self._cmd_capsule_list(params)
             if method == "diagnostics.get":
                 return self._cmd_diagnostics()
 
@@ -530,8 +541,42 @@ class NativeCoreIPCServer:
         }
         if b:
             rel_id = b["relationship_id"]
-            assert self.vmail and self.memory_engine and self.collab and self.payments
+            if not (self.vmail and self.memory_engine and self.collab and self.payments):
+                raise RuntimeError("relationship_engines_not_initialized")
             self.vmail.release_due_scheduled_letters()
+            try:
+                self.vmail.purge_plaintext_smuggled_letters(relationship_id=rel_id)
+            except Exception:
+                pass
+            # Archive inbound Olm letters' opaque V-Mail blobs into the local private store (idempotent).
+            try:
+                from aurum_iv.crypto.primitives import b64d, sha256_hex
+
+                for lt in client.list_letters(rel_id):
+                    ct = lt.get("vmail_ciphertext_b64")
+                    if not ct or not isinstance(ct, str):
+                        continue
+                    try:
+                        sha = sha256_hex(b64d(ct))
+                    except Exception:
+                        continue
+                    if self.vmail.has_ciphertext_sha256(relationship_id=rel_id, ciphertext_sha256=sha):
+                        continue
+                    sender = lt.get("sender_vid") or client.vid
+                    try:
+                        self.vmail.send_encrypted_letter(
+                            relationship_id=rel_id,
+                            sender_vid=sender,
+                            ciphertext_b64=ct,
+                            deliver_at=lt.get("deliver_at"),
+                            schedule_mode=lt.get("schedule_mode") or "immediate",
+                            draft=False,
+                        )
+                    except Exception:
+                        # Isolation / membership edge cases must not break snapshot.
+                        pass
+            except Exception:
+                pass
             vmail_letters = [
                 x.to_dict() for x in self.vmail.list_letters(relationship_id=rel_id, requester_vid=client.vid)
             ]
@@ -635,22 +680,35 @@ class NativeCoreIPCServer:
         deliver_at = params.get("deliver_at") or None
         stationery = params.get("stationery") or "ivory_parchment"
         if deliver_at:
-            res = client.create_time_capsule(title or "未来书信", body, deliver_at)
+            res = client.create_time_capsule(
+                title=title or "未来书信",
+                message=body,
+                unlock_at=deliver_at,
+            )
         else:
-            res = client.send_letter(title or "私人书信", body, stationery=stationery)
+            res = client.send_letter(
+                title=title or "私人书信",
+                body=body,
+                stationery=stationery,
+            )
         b = self._ensure_relationship_engines()
         if b and self.vmail:
-            ct = base64.b64encode(json.dumps({"title": title, "body": body, "stationery": stationery}).encode("utf-8")).decode("ascii")
+            ct = res.get("vmail_ciphertext_b64")
+            if not ct:
+                raise RuntimeError("vmail_ciphertext_missing_after_send_letter")
             self.vmail.send_encrypted_letter(
                 relationship_id=b["relationship_id"],
                 sender_vid=client.vid,
                 ciphertext_b64=ct,
-                subject_hint=title or "私人书信",
                 deliver_at=deliver_at,
-                delivery_mode="server_scheduled_delivery" if deliver_at else "immediate",
+                schedule_mode="server_scheduled_delivery" if deliver_at else "immediate",
                 draft=False,
             )
-        return res
+        # Never echo seal keys or raw Olm envelopes back to the Swift UI layer.
+        safe = dict(res)
+        safe.pop("vmail_seal", None)
+        safe.pop("vmail_envelopes", None)
+        return safe
 
     def _cmd_save_letter_draft(self, params: Dict[str, Any]) -> Dict[str, Any]:
         client = self._require_init()
@@ -659,15 +717,26 @@ class NativeCoreIPCServer:
             raise RuntimeError("not_bound")
         title = params.get("title", "草稿")
         body = params.get("body", "")
-        ct = base64.b64encode(json.dumps({"title": title, "body": body}).encode("utf-8")).decode("ascii")
+        from aurum_iv.crypto.primitives import canonical_json
+        from aurum_iv.vmail_private.seal import seal_letter_payload
+
+        letter_id = "draft_" + uuid.uuid4().hex[:12]
+        ct, seal = seal_letter_payload(
+            canonical_json({"title": title, "body": body, "draft": True, "letter_id": letter_id}),
+            relationship_id=b["relationship_id"],
+            letter_id=letter_id,
+        )
         letter = self.vmail.send_encrypted_letter(
             relationship_id=b["relationship_id"],
             sender_vid=client.vid,
             ciphertext_b64=ct,
-            subject_hint=title,
             draft=True,
         )
-        return letter.to_dict()
+        out = letter.to_dict()
+        # Draft seal stays on-device in IPC response only (vault already holds draft plaintext via UI).
+        out["vmail_seal_present"] = True
+        out["vmail_crypto"] = seal.get("alg")
+        return out
 
     def _cmd_star_letter(self, params: Dict[str, Any]) -> Dict[str, Any]:
         client = self._require_init()
@@ -866,7 +935,15 @@ class NativeCoreIPCServer:
         }
         out_path = params.get("output_path")
         if out_path:
-            p = Path(out_path).expanduser()
+            # Personal export is user-chosen (NSSavePanel); still reject traversal / non-file targets.
+            raw = Path(str(out_path)).expanduser()
+            if ".." in raw.parts:
+                raise ValueError("invalid output_path")
+            p = raw.resolve()
+            if p.exists() and not p.is_file():
+                raise ValueError("output_path must be a file")
+            if p.suffix.lower() not in {".json", ".txt", ".aurum-export"}:
+                raise ValueError("output_path suffix not allowed")
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding="utf-8")
             return {"saved_path": str(p), "entry_count": len(bundle["memories"]) + len(bundle["messages"])}
@@ -1141,27 +1218,113 @@ class NativeCoreIPCServer:
         b = self._ensure_relationship_engines()
         if not b or not self.payments:
             raise RuntimeError("not_bound")
+        if bool(params.get("live_mode_requested", False)):
+            raise RuntimeError(
+                "Real-money transactions are strictly disabled until Stage 2 licensed PSP approval "
+                "(payment_mode=SIMULATED_TEST_ONLY)"
+            )
+        # UI sends amount_minor (int fen); PaymentReadinessEngine expects decimal amount string.
+        if "amount" in params and params.get("amount") not in (None, ""):
+            amount_str = str(params["amount"])
+        else:
+            minor = int(params.get("amount_minor") or 0)
+            amount_str = f"{minor / 100.0:.2f}"
         rec = self.payments.create_simulated_transaction(
             relationship_id=b["relationship_id"],
             sender_vid=client.vid,
             recipient_vid=b["peer_vid"],
             kind=params.get("kind", "red_packet"),
-            amount_minor=int(params["amount_minor"]),
+            amount=amount_str,
             currency=params.get("currency", "CNY"),
             blessing=params.get("blessing", ""),
             idempotency_key=params["idempotency_key"],
-            live_mode_requested=bool(params.get("live_mode_requested", False)),
+            live_mode_requested=False,
         )
         return rec.to_dict()
+
+    def _cmd_payments_licensed_checkout(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from aurum_iv.payments import PaymentComplianceError, create_licensed_checkout
+
+        client = self._require_init()
+        b = self._ensure_relationship_engines()
+        if not b:
+            raise RuntimeError("not_bound")
+        if "amount" in params and params.get("amount") not in (None, ""):
+            amount_str = str(params["amount"])
+        else:
+            minor = int(params.get("amount_minor") or 0)
+            amount_str = f"{minor / 100.0:.2f}"
+        try:
+            return create_licensed_checkout(
+                relationship_id=b["relationship_id"],
+                sender_vid=client.vid,
+                recipient_vid=b["peer_vid"],
+                kind=params.get("kind", "red_packet"),
+                amount=amount_str,
+                currency=params.get("currency", "CNY"),
+                idempotency_key=params["idempotency_key"],
+            )
+        except PaymentComplianceError as exc:
+            raise RuntimeError(str(exc)) from exc
 
     def _cmd_backup_export(self, params: Dict[str, Any]) -> Dict[str, Any]:
         client = self._require_init()
         bp = params["backup_passphrase"]
         raw = client.export_backup(bp, scrypt_n=2**14)
         out_path = Path(params["output_path"]).expanduser()
+        if ".." in out_path.parts:
+            raise ValueError("invalid output_path")
+        out_path = out_path.resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(raw)
         return {"saved_path": str(out_path), "size_bytes": len(raw)}
+
+    def _cmd_backup_restore(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        client = self._require_init()
+        bp = params.get("backup_passphrase") or ""
+        if len(bp) < 8:
+            raise RuntimeError("backup_passphrase_too_short")
+        raw: bytes
+        if params.get("backup_b64"):
+            import base64
+
+            raw = base64.b64decode(params["backup_b64"])
+        else:
+            path = params.get("input_path") or params.get("backup_path")
+            if not path:
+                raise RuntimeError("backup_input_required")
+            p = Path(str(path)).expanduser()
+            if ".." in p.parts:
+                raise ValueError("invalid input_path")
+            raw = p.resolve().read_bytes()
+            # ZP envelope JSON → reject on Hybrid (different cipher envelope).
+            try:
+                obj = json.loads(raw.decode("utf-8"))
+                if isinstance(obj, dict) and obj.get("format") == "AURUM_BACKUP_V1":
+                    raise RuntimeError("zero_python_backup_requires_zero_python_mode")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+        from aurum_iv.crypto.local_vault import import_encrypted_backup
+
+        snapshot = import_encrypted_backup(bp, raw)
+        counts = client.store.import_snapshot(snapshot)
+        return {"restored": True, **counts}
+
+    def _cmd_capsule_create(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        client = self._require_init()
+        title = (params.get("title") or "时间胶囊").strip()
+        message = (params.get("message") or "").strip()
+        unlock_at = params.get("unlock_at")
+        if not message:
+            raise RuntimeError("capsule_message_required")
+        if not unlock_at:
+            raise RuntimeError("capsule_unlock_at_required")
+        return client.create_time_capsule(title=title, message=message, unlock_at=str(unlock_at))
+
+    def _cmd_capsule_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        client = self._require_init()
+        items = client.list_time_capsules(params.get("relationship_id"))
+        return {"capsules": items, "count": len(items)}
 
     def _cmd_diagnostics(self) -> Dict[str, Any]:
         client = self._require_init()

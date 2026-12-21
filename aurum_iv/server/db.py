@@ -146,6 +146,66 @@ CREATE TABLE IF NOT EXISTS security_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sec_events_target ON security_events(target_vid, seq);
+
+-- Zero-Python / Olm-native mailbox (Bearer token auth; no Hybrid DeviceKeyMaterial).
+CREATE TABLE IF NOT EXISTS native_devices (
+    device_id TEXT PRIMARY KEY,
+    v_id TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    ed25519_b64 TEXT NOT NULL,
+    curve25519_b64 TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_native_devices_vid ON native_devices(v_id);
+
+CREATE TABLE IF NOT EXISTS native_bindings (
+    domain_id TEXT PRIMARY KEY,
+    relationship_id TEXT NOT NULL,
+    vid_a TEXT NOT NULL,
+    vid_b TEXT NOT NULL,
+    device_a TEXT,
+    device_b TEXT,
+    bound_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS native_envelopes (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    msg_id TEXT NOT NULL,
+    domain_id TEXT NOT NULL,
+    sender_vid TEXT NOT NULL,
+    sender_device_id TEXT NOT NULL,
+    recipient_vid TEXT NOT NULL,
+    recipient_device_id TEXT NOT NULL,
+    envelope_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(msg_id, recipient_device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_native_envelopes_pull
+    ON native_envelopes(recipient_vid, recipient_device_id, domain_id, seq);
+
+CREATE INDEX IF NOT EXISTS idx_native_inbox_cursor
+    ON native_envelopes(recipient_vid, recipient_device_id, seq);
+
+-- Retain only a digest after ACK, so a lost POST response cannot redeliver a message.
+CREATE TABLE IF NOT EXISTS native_receipts (
+    recipient_device_id TEXT NOT NULL,
+    msg_id TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY(recipient_device_id, msg_id)
+);
+
+CREATE TABLE IF NOT EXISTS native_attachments (
+    attachment_id TEXT PRIMARY KEY,
+    domain_id TEXT NOT NULL,
+    uploader_vid TEXT NOT NULL,
+    ciphertext_sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    rel_path TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 

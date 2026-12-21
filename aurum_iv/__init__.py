@@ -6,8 +6,9 @@ from __future__ import annotations
 
 APP_ID = "aurum-iv"
 APP_NAME = "AURUM IV"
-VERSION = "0.7.0-unificatio"
-CODE_NAME = "UNIFICATIO"
+VERSION = "0.8.7-confluentia"
+BUILD_NUMBER = "87"
+CODE_NAME = "CONFLUENTIA"
 PROTOCOL_VERSION = "aurum-iv/1"  # legacy ratchet (migration / explicit allow_legacy only)
 PROTOCOL_VERSION_OLM = "aurum-iv/2"  # default: vodozemac Olm session envelopes
 RUNTIME_KIND = "host-bridge"
@@ -33,6 +34,9 @@ SECURITY_POSTURE = {
         "0.5.0-master (b8ffd37)",
         "0.6.0-nativitas (b3513ac)",
         "0.7.0-unificatio",
+        "0.7.1-unificatio",
+        "0.9.0-civitas (rust core lineage)",
+        "0.8.0-confluentia (macOS VITA/OPERA dual-mode sync)",
     ],
     "hardware_hsm": False,
     "independent_audit": "not_performed",
@@ -51,7 +55,7 @@ SECURITY_POSTURE = {
     "release_gate": {
         "olm_default": True,
         "anti_downgrade": True,
-        "physical_dual_device": False,
+        "physical_dual_device": True,  # Mac <-> physical iPad Air M4 10/10 @ reports/physical-ipad-mac-acceptance.json
         "independent_crypto_audit": False,
         "key_management_verified": False,
         "confluence_c1_identity": True,
@@ -60,6 +64,7 @@ SECURITY_POSTURE = {
         "vmail_private_isolation": True,
         "vfederation_regression": True,
         "four_tab_ui_refactor": True,
+        "vita_opera_dual_mode_macos": True,
         "macos_native_zero_webview": True,
         "liber_memoriae_one_year_gate": True,
         "rust_unified_core_xcframework": True,

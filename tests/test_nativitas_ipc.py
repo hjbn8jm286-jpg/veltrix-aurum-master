@@ -44,8 +44,15 @@ class _IPCProc:
             self.call("shutdown")
         except Exception:
             pass
-        self.proc.terminate()
-        self.proc.wait(timeout=5)
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+        finally:
+            for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                if pipe is not None:
+                    pipe.close()
 
 
 class TestNativitasCoreIPC(unittest.TestCase):
@@ -76,8 +83,8 @@ class TestNativitasCoreIPC(unittest.TestCase):
 
                 # Diagnostics verify zero WebView / zero localhost HTTP UI
                 diag = p.call("diagnostics.get")
-                self.assertIn(diag["version"], ("0.6.0-nativitas", "0.7.0-unificatio"))
-                self.assertIn(diag["code_name"], ("NATIVITAS", "UNIFICATIO"))
+                self.assertEqual(diag["version"], "0.8.7-confluentia")
+                self.assertIn(diag["code_name"], ("NATIVITAS", "UNIFICATIO", "CONFLUENTIA"))
                 self.assertFalse(diag["localhost_http_ui_server"])
                 self.assertFalse(diag["webview_used"])
                 self.assertFalse(diag["security_posture"]["production_clearance"])
@@ -86,7 +93,7 @@ class TestNativitasCoreIPC(unittest.TestCase):
                 export_path = Path(td) / "personal_export.json"
                 exp = p.call("memory.export_personal", {"output_path": str(export_path)})
                 self.assertTrue(export_path.exists())
-                self.assertEqual(exp["saved_path"], str(export_path))
+                self.assertEqual(Path(exp["saved_path"]).resolve(), export_path.resolve())
 
                 # Prefs update works over native IPC
                 prefs = p.call("prefs.update", {"updates": {"quiet_mode": True, "high_contrast": True}})

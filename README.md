@@ -1,4 +1,191 @@
-# AURUM IV · Aeternum (`0.3.0-aeternum`)
+# AURUM IV · CONFLUENTIA 0.8.7 (87)
+
+Internal candidate for macOS and iPadOS. Production clearance remains false.
+The application release, the Rust ABI (0.8.0-confluentia), the CIVITAS core lineage
+(0.9.0) and the JUNXIS image version are independent. The Git tag names a historical
+commit. The current workspace includes additional changes.
+
+## Build and verify
+
+- Run `python3 -B scripts/aurum_release.py` to verify Apple product metadata,
+  manifest and shared probe source against `aurum_iv/__init__.py`.
+- Run `bash scripts/build_macos_app.sh` to create a fresh candidate under
+  `dist/candidates/0.8.7-87/`. Supply a new .app path to build again.
+  Existing signed bundles are preserved. Only runtime files on the allowlist are staged.
+- Run `python3 -B -m unittest tests.test_opera_local_probe tests.test_confluence_c1 tests.test_nativitas_ipc`
+  on a Mac with Xcode. Device installation, distribution signing and notarization
+  are separate operations.
+- Keep the older 0.8.0 build out of distribution pending review of its packaged demo databases.
+
+## Foreground delivery and pairing in 0.8.7
+
+In the VITA connection sheet, share an invitation via the system share sheet
+or show its QR code. Import the other party's text or an image containing a
+single invitation. iPad can also import from Photos. Preview and explicitly
+confirm the identity, then send the reply card back. Verify the safety numbers
+using a trusted channel. No camera scan, contact upload or automatic URL launch.
+Relay address sharing is off by default. Selecting the proposed HTTPS address
+requires a separate trust choice. An already configured relay remains in use
+unless changed. The 15-minute card time check is a local convenience, not
+authentication or server-enforced revocation. Public codes still need a trusted
+channel. The legacy plain code remains available for 0.8.6 and earlier.
+
+The new invitation flow queues an encrypted control envelope in the same vault
+transaction as the binding. It creates no chat, notification or read receipt.
+After both peers import their cards and the envelope arrives, either person can
+send the first chat. Before that the inviter waits for session establishment.
+Traditional plain codes keep the original first-sender rule. Unbinding in 0.8.7
+generates a new invitation key. This does not repair pre-existing stale codes.
+
+An updated single-process Python relay advertises foreground wake support in
+native pull responses. Authenticated GET /v1/native/wait returns a hint only.
+The wait is capped at six seconds and 32 concurrent waiters per process. A
+local send cancels the idle request. Clients still pull, decrypt and acknowledge
+via the existing durable path. Older relays use periodic polling. A failed hint
+causes a 60-second cooldown. This code has not been deployed to a public relay.
+Local alerts remain opt-in, generic, quiet-hours aware and coalesced for
+12 seconds. No APNs or VoIP entitlement was added.
+
+Use python3 -B scripts/test_wake_delivery.py for synthetic paired Mac clients
+on one loopback relay. It performs 30 sequential alternating sends without
+manual synchronization. Its latency excludes pairing, uses a warm connection,
+and measures sender invocation to receiver store visibility, not UI rendering,
+a physical network, background scheduling or notification latency.
+
+## Media, refresh and handoff checks in 0.8.6
+
+Open 媒体 on the VITA connection bar. Filter by kind, direction or local favorites,
+search filenames and captions, preview images, play clips or export a verified file.
+The Rust index omits attachment keys. It excludes recalled messages and other binding
+domains. Older untagged files remain visible only when the vault has never retired a
+domain. No automatic export or mass download is performed. A favorite is a local
+marker and cannot guarantee the relay still has a copy.
+
+iPad background refresh runs only after opt-in and system scheduling. Each attempt
+is bounded to four passes and an 18-second cancellation timer. Lock, app lifecycle,
+network loss and the remaining system budget may delay delivery. There is no APNs
+or VoIP entitlement in these candidates. Foreground activation resumes work.
+
+The CONTINUUM diagnostic path uses the same SFrame transport and H.264 decoder on
+Mac and iPad. A fresh handoff ID and response nonce scope each direction. Only
+synthetic audio and video frames enter this short preflight. It never revokes
+the existing call. A successful preflight does not certify live call migration.
+The simulator test exchanges sealed signaling over a loopback rendezvous and
+sends encrypted media over separate UDP sockets.
+
+## Call recovery and camera drafts in 0.8.5
+
+VITA on Mac retries an established outbound UDP path on connection or send failure
+after 350, 900, 1800 and 3200 ms. Only the socket changes. The listener, cipher,
+mute state and frame counters stay in place. A ready UDP socket does not prove
+remote playback. Silent loss with no transport error and changing the peer address
+are outside this recovery policy.
+
+The Mac call window lists active local devices for CONTINUUM. Requests carry a
+fresh transfer ID. Delayed or unrelated confirmations cannot end the call.
+Cancel or wait five seconds to keep the source active. Both sides need compatible
+signaling and the same call ID. A shared relationship key authenticates the signal
+but does not independently prove the identity of each device. A roster packet
+cannot grant access. The iPad diagnostic peer returns a probe-only response and
+cannot take over live call media. Full physical handoff remains unverified.
+
+In the VITA waveform sheet, choose 拍摄短视频 to request camera and microphone access,
+then start recording. Stop to preview and confirm, or discard the draft. Files are
+created in private temporary directories. The camera does not save to Photos.
+Real hardware permissions, interruptions and rotation require device testing.
+
+Run these checks from native/macos/AURUMIV after building the Apple core.
+
+- Run `swift test --filter 'RecoveryTests|testContinuumLoopbackQoSCertified'` for
+  synthetic failures, handoff retries, cancellation, encrypted UDP and draft limits.
+- Run `AURUM_CONTINUUM_LOOPBACK=1 swift test --filter testAurumCallMediaBridgeLoopback`
+  for local video decoding without microphone capture or LAN broadcast.
+- From the project root run `python3 -B scripts/test_apple_delivery.py` for Mac
+  and iPad simulator exchange of sealed test signals and encrypted media.
+
+## Private media
+
+For native VITA conversations, use the waveform button beside the file picker.
+Record a 1–60 second voice message, stop, listen and confirm. Pick an existing
+1–120 second video from Files or the iPad photo library. The importer accepts
+MOV, MP4 and M4V sources up to 256 MiB and exports a sharing copy using the
+720p MP4 preset. Encrypted payloads must fit 15 MiB. Oversized exports are
+rejected. Cancel to discard the preview. Sending an original with the regular
+file picker retains the original file metadata.
+
+Media uses the existing encrypted attachment transport. A sender can play a
+pending clip directly from the sealed outbox. After relay acceptance both peers
+fetch and verify the blob on demand. The duration label and MIME type travel
+inside the encrypted message. The relay still observes routing information,
+timing and ciphertext size. Old clients can handle the message as a file.
+Playback uses local temporary files. Normal dismissal releases them. A force
+quit may leave a temporary copy. There is no persistent offline media library.
+
+Build the new Apple core before testing the media path. The Apple delivery
+test generates synthetic AAC and H.264 clips, checks pending playback and
+verifies decoded samples and frames plus SHA-256 after the encrypted round trip.
+It requires no access to a personal microphone, camera or photo library.
+
+## Delivery changes in 0.8.3
+
+Use the 0.8.3 relay to enable cursor paging. Earlier relays still accept the client
+but cannot advance beyond a full first page of unreadable envelopes. The new relay
+serves old clients at the same path. Each client scans bounded pages, acknowledges
+only processed IDs and revisits unreadable rows. No new vault schema is required.
+Connection failures back off up to 60 seconds. Foreground activation and a restored
+network route trigger a fresh attempt. A non-transient authorization error pauses
+automatic attempts until the settings are corrected or the user retries.
+
+The shield in chat has separate opt-in controls for generic notifications and iPad
+background fetch. Quiet mode and quiet hours suppress local alerts. The application
+requests system authorization only after explicit opt-in. Neither messages nor sender
+identity appear in the notification. On iPad the system schedules refresh opportunities,
+and protected data must be available. No remote push or VoIP service is configured.
+No alert is guaranteed while the device is locked or the app has been closed.
+Existing keychain items are never deleted during vault initialization. If an existing
+vault cannot retrieve its key, opening it stops. Do not reset the vault in response.
+
+## VITA delivery in 0.8.3
+
+Use two fresh native vaults and a trusted compatible relay. Existing hybrid profiles
+keep their own transport. No legacy credential migration is performed. In the chat
+header, open the shield, enter the same HTTPS origin on both devices, and exchange
+public pairing codes over an authenticated channel. The second user imports the first
+code, then sends back the newly generated reply code. Compare safety numbers.
+The user who generated the reply code must send the first message to start Olm.
+
+The encrypted outbox supports text, immediate letters and files under 15 MiB
+including encryption overhead. Clear the relay address to pause. A relay acceptance
+is distinct from a peer receipt. Read receipts require opt-in and an explicit action.
+Delivery of a file message acknowledges metadata. Opening it downloads and verifies
+the bytes separately. The iPad photo picker creates a resized still JPEG without source
+GPS tags. Original files sent through Files retain their metadata. Scheduled letters
+remain local. There is no production push, background delivery guarantee or remote
+revocation of already accepted data. OPERA remains separate.
+
+Use a fresh build of the three Apple slices from `bash scripts/build_aurum_xcframework.sh`.
+Run `python3 -B scripts/test_delivery.py` for offline recovery and dropped responses.
+Run `python3 -B scripts/test_apple_delivery.py` for the Mac and iPad simulator test.
+After building the unsigned iPadOS candidate, run `python3 -B scripts/test_apple_launch.py`
+to check the scene twice with a temporary app ID on a previously stopped iPad simulator.
+The two delivery tests use synthetic identities and temporary loopback services. They exercise the
+application stores with injected credentials, not UI taps or production Keychain.
+
+## Local OPERA health
+
+Start `python3 scripts/aurum_bridge_always_on.py` for a local session.
+The dedicated endpoint listens on 127.0.0.1 port 18766. Use AURUM_BRIDGE_ADDR
+to override the loopback port at both ends, or AURUM_BRIDGE_DISABLE=1 to disable.
+The iPad loopback address refers to the iPad itself. No remote endpoint is enabled.
+A fresh successful response sets local_listener_ready=1. It grants no authority,
+proves no remote access and does not establish an SSH session. A closed service,
+a stale or unrelated response and a timeout leave the indicator off.
+
+## Historical notes
+
+The sections below describe older releases and may include outdated build and platform details.
+
+## AURUM IV · Aeternum (`0.3.0-aeternum`)
 
 > **Among billions, one connection.**  
 > **亿万人海，唯一连接。**

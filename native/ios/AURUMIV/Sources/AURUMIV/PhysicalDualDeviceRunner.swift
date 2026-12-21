@@ -9,11 +9,209 @@ import UIKit
 public enum PhysicalDualDeviceRunner {
     public static func runIfConfigured() {
         let env = ProcessInfo.processInfo.environment
+        if env["AURUM_CONTINUUM_PHYSICAL"] == "1" {
+            Task { @MainActor in
+                await executeContinuumPhysical(env: env)
+            }
+            return
+        }
         guard let peerBase = env["AURUM_ACCEPTANCE_PEER"], !peerBase.isEmpty else { return }
         let udpHost = env["AURUM_ACCEPTANCE_UDP_HOST"] ?? ""
         let udpPort = UInt16(env["AURUM_ACCEPTANCE_UDP_PORT"] ?? "0") ?? 0
         Task.detached(priority: .userInitiated) {
             await execute(peerBase: peerBase, udpHost: udpHost, udpPort: udpPort)
+        }
+    }
+
+    @MainActor
+    private static func executeContinuumPhysical(env: [String: String]) async {
+        let rel = env["AURUM_CONTINUUM_REL"] ?? "rel-physical-continuum"
+        let safety = env["AURUM_CONTINUUM_SAFETY"]
+            ?? "AABBCCDDEEFF00112233445566778899AABBCCDDEEFF001122334455"
+        let callId = env["AURUM_CONTINUUM_CALL"] ?? "call-physical-shared"
+        let macId = env["AURUM_CONTINUUM_MAC_ID"] ?? "mac-physical-0"
+        let padId = env["AURUM_CONTINUUM_PAD_ID"] ?? "pad-physical-0"
+        let httpReport = env["AURUM_CONTINUUM_HTTP_REPORT"]
+        let pollBase: String = {
+            if let explicit = env["AURUM_CONTINUUM_HTTP_POLL"], !explicit.isEmpty { return explicit }
+            guard let report = httpReport, let u = URL(string: report), let host = u.host else { return "" }
+            let port = u.port ?? 80
+            return "\(u.scheme ?? "http")://\(host):\(port)"
+        }()
+
+        // Prefer HTTP control-plane when ACS1 UDP is blocked (hotspot constrained LAN).
+        if !pollBase.isEmpty, let pollURL = URL(string: "\(pollBase)/continuum/handoff") {
+            do {
+                let tPoll0 = UInt64(Date().timeIntervalSince1970 * 1000)
+                var handoffObj: [String: Any]?
+                let deadline = Date().addingTimeInterval(35)
+                while Date() < deadline {
+                    if let obj = try? await postJSON(url: pollURL, body: ["device": padId]),
+                       (obj["kind"] as? String) == "continuum-handoff" {
+                        handoffObj = obj
+                        break
+                    }
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                }
+                guard let obj = handoffObj,
+                      let handoff = AurumContinuum.Handoff.parse(obj) else {
+                    let fail: [String: Any] = [
+                        "device": "ipad",
+                        "passed": false,
+                        "summary": "CONTINUUM QoS FAIL · physical · no_http_handoff",
+                        "accept_ms": 0,
+                        "roundtrip_ms": 0,
+                        "rekey_ms": 0,
+                        "transport": "http_control_plane",
+                    ]
+                    if let httpReport, let url = URL(string: httpReport) {
+                        _ = try? await postJSON(url: url, body: fail)
+                    }
+                    return
+                }
+                let t0 = UInt64(Date().timeIntervalSince1970 * 1000)
+                let decision = AurumContinuum.evaluateHandoff(
+                    handoff,
+                    localDeviceId: padId,
+                    localProductMode: "vita",
+                    authorizedDeviceIds: [macId, padId],
+                    expectedRelationshipId: rel
+                )
+                guard case .accept(let epoch) = decision else {
+                    let fail: [String: Any] = [
+                        "device": "ipad",
+                        "passed": false,
+                        "summary": "CONTINUUM QoS FAIL · physical · handoff_rejected",
+                        "transport": "http_control_plane",
+                    ]
+                    if let httpReport, let url = URL(string: httpReport) {
+                        _ = try? await postJSON(url: url, body: fail)
+                    }
+                    return
+                }
+                let rekey = AurumContinuum.QoS.measureRekeyMs(
+                    relationshipId: rel,
+                    safetyNumber: safety,
+                    epoch: epoch
+                )
+                // Lightweight media bind simulation: open UDP to announced host if routable.
+                var mediaOk = false
+                if !handoff.host.isEmpty, handoff.mediaPort > 0 {
+                    mediaOk = await udpHello(host: handoff.host, port: handoff.mediaPort)
+                }
+                let acceptMs = UInt64(Date().timeIntervalSince1970 * 1000) &- t0
+                let rtt = UInt64(Date().timeIntervalSince1970 * 1000) &- tPoll0
+                let sample = AurumContinuum.QoS.Sample(
+                    acceptMs: acceptMs,
+                    roundtripMs: max(acceptMs, rtt),
+                    rekeyMs: rekey,
+                    scope: .physical
+                )
+                let payload: [String: Any] = [
+                    "device": "ipad",
+                    "passed": false,
+                    "probe_only": true,
+                    "summary": "HTTP probe only · no live media transfer",
+                    "accept_ms": sample.acceptMs,
+                    "roundtrip_ms": sample.roundtripMs,
+                    "rekey_ms": sample.rekeyMs,
+                    "transport": "http_control_plane",
+                    "acs1_udp": "blocked_or_unused",
+                    "media_hello": mediaOk,
+                    "call_id": callId,
+                    "epoch": epoch,
+                ]
+                print("[CONTINUUM_PHYSICAL] probe only transport=http media_hello=\(mediaOk)")
+                if let httpReport, let url = URL(string: httpReport) {
+                    _ = try? await postJSON(url: url, body: payload)
+                }
+            } catch {
+                print("[CONTINUUM_PHYSICAL] FAIL \(error.localizedDescription)")
+            }
+            return
+        }
+
+        // Fallback: ACS1 UDP peer (works on unrestricted LAN).
+        let peer = AurumContinuumCallPeer.shared
+        do {
+            try await peer.start(
+                relationshipId: rel,
+                safetyNumber: safety,
+                localDeviceId: padId,
+                callId: callId,
+                authorizedDeviceIds: [macId, padId],
+                productMode: "vita"
+            )
+            print("[CONTINUUM_PHYSICAL] ipad peer up media=:\(peer.listeningPort) lan=\(AurumContinuumCallPeer.lanHost())")
+            let deadline = Date().addingTimeInterval(40)
+            while peer.acceptMs == 0, Date() < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            let sample = AurumContinuum.QoS.Sample(
+                acceptMs: peer.acceptMs,
+                roundtripMs: peer.roundtripMs,
+                rekeyMs: peer.rekeyMs,
+                scope: .physical
+            )
+            let verdict = AurumContinuum.QoS.evaluate(sample)
+            print("[CONTINUUM_PHYSICAL] \(verdict.summary)")
+            let payload: [String: Any] = [
+                "device": "ipad",
+                "passed": false,
+                "probe_only": true,
+                "summary": verdict.summary,
+                "accept_ms": sample.acceptMs,
+                "roundtrip_ms": sample.roundtripMs,
+                "rekey_ms": sample.rekeyMs,
+                "media_trial_verified": peer.trialVerified,
+                "qos_line": peer.qosLine,
+                "status": peer.statusLine,
+                "transport": "acs1_udp",
+            ]
+            if let httpReport, let url = URL(string: httpReport) {
+                _ = try? await postJSON(url: url, body: payload)
+            }
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            await peer.stop()
+        } catch {
+            print("[CONTINUUM_PHYSICAL] FAIL \(error.localizedDescription)")
+        }
+    }
+
+    private static func udpHello(host: String, port: UInt16) async -> Bool {
+        await withCheckedContinuation { cont in
+            let conn = NWConnection(
+                host: NWEndpoint.Host(host),
+                port: NWEndpoint.Port(rawValue: port)!,
+                using: .udp
+            )
+            final class Once: @unchecked Sendable {
+                private let lock = NSLock()
+                private var done = false
+                func fire(_ body: () -> Void) {
+                    lock.lock(); defer { lock.unlock() }
+                    if !done { done = true; body() }
+                }
+            }
+            let once = Once()
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    conn.send(content: Data("CONTINUUM_PHYSICAL_HELLO".utf8), completion: .contentProcessed { err in
+                        once.fire {
+                            conn.cancel()
+                            cont.resume(returning: err == nil)
+                        }
+                    })
+                case .failed:
+                    once.fire { conn.cancel(); cont.resume(returning: false) }
+                default: break
+                }
+            }
+            conn.start(queue: .global(qos: .userInitiated))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                once.fire { conn.cancel(); cont.resume(returning: false) }
+            }
         }
     }
 
@@ -245,7 +443,9 @@ public enum PhysicalDualDeviceRunner {
             let devId = (firstDev["device_id"] as? String) ?? ""
             _ = try reopened.invoke(op: "device.revoke", args: ["device_id": devId])
             let unbindRes = try reopened.invoke(op: "binding.unbind")
-            let retiredCount = (unbindRes["retired_domains"] as? [String])?.count ?? 0
+            let retiredList = (unbindRes["retired_domains"] as? [String]) ?? []
+            let retiredSingle = (unbindRes["retired_domain"] as? String) ?? ""
+            let retiredCount = max(retiredList.count, retiredSingle.isEmpty ? 0 : 1)
             let netRec = try await postJSON(url: URL(string: "\(peerBase)/ping_recovery")!, body: ["status": "reconnected"])
             record("physical_revoke_unbind_retire_and_network_recovery",
                    retiredCount >= 1 && (netRec["ok"] as? Bool) == true, "retired_domains=\(retiredCount)")

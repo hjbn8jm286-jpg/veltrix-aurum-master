@@ -1,6 +1,44 @@
 import Foundation
 
-/// Strictly 4 primary navigation tabs (Master Directive Ch. 4 & NATIVITAS Ch. 5).
+/// Product version for the CONFLUENTIA macOS sync upgrade (aligned with iPad 0.8.7).
+public enum AurumProductInfo {
+    public static let shortVersion = "0.8.7"
+    public static let buildNumber = "87"
+    public static let releaseName = "0.8.7-confluentia"
+    public static let codeName = "CONFLUENTIA"
+}
+
+/// Product dual-mode (CONFLUENTIA): VITA private life vs OPERA professional work.
+/// Distinct from Hybrid / Zero-Python backend paths.
+public enum AurumProductMode: String, CaseIterable, Identifiable, Sendable {
+    case vita
+    case opera
+
+    public var id: String { rawValue }
+
+    public var enTitle: String {
+        switch self {
+        case .vita: return "VITA"
+        case .opera: return "OPERA"
+        }
+    }
+
+    public var zhTitle: String {
+        switch self {
+        case .vita: return "私人生活空间"
+        case .opera: return "专业工作空间"
+        }
+    }
+
+    public var tagline: String {
+        switch self {
+        case .vita: return "唯一一对一私人绑定 · Chat / Letters / Memory / Me"
+        case .opera: return "独立专业双边协作 · 工作消息 / 文档 / 任务 / 会议"
+        }
+    }
+}
+
+/// Strictly 4 primary navigation tabs for VITA (Master Directive Ch. 4 & NATIVITAS Ch. 5).
 public enum AurumMainTab: String, CaseIterable, Identifiable, Sendable {
     case chat
     case letters
@@ -34,6 +72,91 @@ public enum AurumMainTab: String, CaseIterable, Identifiable, Sendable {
         case .memory: return "book.closed"
         case .me: return "person.crop.circle"
         }
+    }
+}
+
+/// OPERA professional workspace tabs (isolated from VITA four pillars).
+public enum AurumOperaTab: String, CaseIterable, Identifiable, Sendable {
+    case work
+    case docs
+    case tasks
+    case meet
+    case me
+
+    public var id: String { rawValue }
+
+    public var enTitle: String {
+        switch self {
+        case .work: return "Work"
+        case .docs: return "Docs"
+        case .tasks: return "Tasks"
+        case .meet: return "Meet"
+        case .me: return "Me"
+        }
+    }
+
+    public var zhTitle: String {
+        switch self {
+        case .work: return "工作"
+        case .docs: return "文档"
+        case .tasks: return "任务"
+        case .meet: return "会议"
+        case .me: return "我的"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .work: return "briefcase"
+        case .docs: return "doc.text"
+        case .tasks: return "checklist"
+        case .meet: return "video"
+        case .me: return "person.crop.circle"
+        }
+    }
+}
+
+public struct AurumOperaWorkItem: Identifiable, Codable, Equatable, Sendable {
+    public var id: String
+    public var kind: String
+    public var body: String
+    public var createdAt: String
+
+    public init(id: String = UUID().uuidString, kind: String = "work", body: String, createdAt: String = ISO8601DateFormatter().string(from: Date())) {
+        self.id = id
+        self.kind = kind
+        self.body = body
+        self.createdAt = createdAt
+    }
+}
+
+public struct AurumOperaDocItem: Identifiable, Codable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var body: String
+    public var createdAt: String
+    public var revoked: Bool
+
+    public init(id: String = UUID().uuidString, title: String, body: String, createdAt: String = ISO8601DateFormatter().string(from: Date()), revoked: Bool = false) {
+        self.id = id
+        self.title = title
+        self.body = body
+        self.createdAt = createdAt
+        self.revoked = revoked
+    }
+}
+
+public struct AurumOperaTaskItem: Identifiable, Codable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var status: String
+    public var createdAt: String
+
+    public init(id: String = UUID().uuidString, title: String, status: String = "open", createdAt: String = ISO8601DateFormatter().string(from: Date())) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.createdAt = createdAt
     }
 }
 
@@ -128,6 +251,13 @@ public struct AurumIdentity: Codable, Equatable, Sendable {
     public let deviceId: String
     public let deviceLabel: String
 
+    public init(vid: String, displayName: String, deviceId: String, deviceLabel: String) {
+        self.vid = vid
+        self.displayName = displayName
+        self.deviceId = deviceId
+        self.deviceLabel = deviceLabel
+    }
+
     enum CodingKeys: String, CodingKey {
         case vid
         case displayName = "display_name"
@@ -142,6 +272,13 @@ public struct AurumBinding: Codable, Equatable, Sendable {
     public let peerDisplayName: String?
     public let boundAt: String?
 
+    public init(relationshipId: String, peerVid: String, peerDisplayName: String?, boundAt: String?) {
+        self.relationshipId = relationshipId
+        self.peerVid = peerVid
+        self.peerDisplayName = peerDisplayName
+        self.boundAt = boundAt
+    }
+
     enum CodingKeys: String, CodingKey {
         case relationshipId = "relationship_id"
         case peerVid = "peer_vid"
@@ -154,6 +291,12 @@ public struct AurumBindingStatus: Codable, Equatable, Sendable {
     public let bound: Bool
     public let binding: AurumBinding?
     public let pendingInvites: [AurumInvite]?
+
+    public init(bound: Bool, binding: AurumBinding?, pendingInvites: [AurumInvite]?) {
+        self.bound = bound
+        self.binding = binding
+        self.pendingInvites = pendingInvites
+    }
 
     enum CodingKeys: String, CodingKey {
         case bound
@@ -192,6 +335,26 @@ public struct AurumDomainInfo: Codable, Equatable, Sendable {
     public let pendingCustomAlias: String?
     public let publicDnsDeployed: Bool?
 
+    public init(
+        domainSlug: String? = nil,
+        vosPrivateUri: String? = nil,
+        vmailPrivateDomain: String? = nil,
+        myVmailAddress: String? = nil,
+        peerVmailAddress: String? = nil,
+        customAlias: String? = nil,
+        pendingCustomAlias: String? = nil,
+        publicDnsDeployed: Bool? = nil
+    ) {
+        self.domainSlug = domainSlug
+        self.vosPrivateUri = vosPrivateUri
+        self.vmailPrivateDomain = vmailPrivateDomain
+        self.myVmailAddress = myVmailAddress
+        self.peerVmailAddress = peerVmailAddress
+        self.customAlias = customAlias
+        self.pendingCustomAlias = pendingCustomAlias
+        self.publicDnsDeployed = publicDnsDeployed
+    }
+
     enum CodingKeys: String, CodingKey {
         case domainSlug = "domain_slug"
         case vosPrivateUri = "vos_private_uri"
@@ -211,6 +374,22 @@ public struct AurumAttachmentDescriptor: Codable, Equatable, Sendable {
     public let sizeBytes: Int?
     public let chunked: Bool?
     public let chunkCount: Int?
+
+    public init(
+        attachmentId: String? = nil,
+        filename: String? = nil,
+        mimeType: String? = nil,
+        sizeBytes: Int? = nil,
+        chunked: Bool? = nil,
+        chunkCount: Int? = nil
+    ) {
+        self.attachmentId = attachmentId
+        self.filename = filename
+        self.mimeType = mimeType
+        self.sizeBytes = sizeBytes
+        self.chunked = chunked
+        self.chunkCount = chunkCount
+    }
 
     enum CodingKeys: String, CodingKey {
         case attachmentId = "attachment_id"
@@ -239,6 +418,38 @@ public struct AurumMessage: Codable, Identifiable, Equatable, Sendable {
     public let attachment: AurumAttachmentDescriptor?
 
     public var id: String { msgId }
+
+    public init(
+        msgId: String,
+        direction: String,
+        kind: String? = nil,
+        text: String? = nil,
+        caption: String? = nil,
+        quotePreview: String? = nil,
+        replyTo: String? = nil,
+        createdAt: String? = nil,
+        deliveryState: String? = nil,
+        edited: Bool? = nil,
+        recalled: Bool? = nil,
+        favorited: Bool? = nil,
+        reactions: [String: String]? = nil,
+        attachment: AurumAttachmentDescriptor? = nil
+    ) {
+        self.msgId = msgId
+        self.direction = direction
+        self.kind = kind
+        self.text = text
+        self.caption = caption
+        self.quotePreview = quotePreview
+        self.replyTo = replyTo
+        self.createdAt = createdAt
+        self.deliveryState = deliveryState
+        self.edited = edited
+        self.recalled = recalled
+        self.favorited = favorited
+        self.reactions = reactions
+        self.attachment = attachment
+    }
 
     enum CodingKeys: String, CodingKey {
         case msgId = "msg_id"
@@ -272,6 +483,30 @@ public struct AurumLetter: Codable, Identifiable, Equatable, Sendable {
 
     public var id: String { letterId }
 
+    public init(
+        letterId: String,
+        title: String? = nil,
+        body: String? = nil,
+        stationery: String? = nil,
+        senderName: String? = nil,
+        direction: String? = nil,
+        createdAt: String? = nil,
+        unlockAt: String? = nil,
+        isCapsule: Bool? = nil,
+        locked: Bool? = nil
+    ) {
+        self.letterId = letterId
+        self.title = title
+        self.body = body
+        self.stationery = stationery
+        self.senderName = senderName
+        self.direction = direction
+        self.createdAt = createdAt
+        self.unlockAt = unlockAt
+        self.isCapsule = isCapsule
+        self.locked = locked
+    }
+
     enum CodingKeys: String, CodingKey {
         case letterId = "letter_id"
         case title
@@ -302,6 +537,34 @@ public struct AurumMemoryItem: Codable, Identifiable, Equatable, Sendable {
 
     public var id: String { memoryId }
 
+    public init(
+        memoryId: String,
+        title: String,
+        story: String,
+        memoryType: String? = nil,
+        memoryDate: String? = nil,
+        createdAt: String? = nil,
+        authorName: String? = nil,
+        starred: Bool? = nil,
+        version: Int? = nil,
+        likesCount: Int? = nil,
+        commentsCount: Int? = nil,
+        isArchiveEntry: Bool? = nil
+    ) {
+        self.memoryId = memoryId
+        self.title = title
+        self.story = story
+        self.memoryType = memoryType
+        self.memoryDate = memoryDate
+        self.createdAt = createdAt
+        self.authorName = authorName
+        self.starred = starred
+        self.version = version
+        self.likesCount = likesCount
+        self.commentsCount = commentsCount
+        self.isArchiveEntry = isArchiveEntry
+    }
+
     enum CodingKeys: String, CodingKey {
         case memoryId = "memory_id"
         case title
@@ -324,6 +587,12 @@ public struct AurumDevice: Codable, Identifiable, Equatable, Sendable {
     public let status: String?
 
     public var id: String { deviceId }
+
+    public init(deviceId: String, deviceLabel: String?, status: String?) {
+        self.deviceId = deviceId
+        self.deviceLabel = deviceLabel
+        self.status = status
+    }
 
     enum CodingKeys: String, CodingKey {
         case deviceId = "device_id"
@@ -350,6 +619,20 @@ public struct AurumBookEligibility: Codable, Equatable, Sendable {
     public let daysRemaining: Int?
     public let nextMilestoneUtc: String?
     public let unlockedEditions: [String]?
+
+    public init(
+        unlocked: Bool,
+        reason: String?,
+        daysRemaining: Int?,
+        nextMilestoneUtc: String?,
+        unlockedEditions: [String]?
+    ) {
+        self.unlocked = unlocked
+        self.reason = reason
+        self.daysRemaining = daysRemaining
+        self.nextMilestoneUtc = nextMilestoneUtc
+        self.unlockedEditions = unlockedEditions
+    }
 
     enum CodingKeys: String, CodingKey {
         case unlocked
@@ -388,6 +671,14 @@ public struct AurumCollabNote: Codable, Identifiable, Equatable, Sendable {
     public let updatedAt: String?
 
     public var id: String { noteId }
+
+    public init(noteId: String, title: String, content: String, version: Int, updatedAt: String?) {
+        self.noteId = noteId
+        self.title = title
+        self.content = content
+        self.version = version
+        self.updatedAt = updatedAt
+    }
 
     enum CodingKeys: String, CodingKey {
         case noteId = "note_id"
@@ -454,17 +745,68 @@ public struct AurumRTCSession: Codable, Equatable, Sendable {
     }
 }
 
+public struct AurumQuietHours: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var start: String
+    public var end: String
+
+    public init(enabled: Bool = false, start: String = "22:00", end: String = "08:00") {
+        self.enabled = enabled
+        self.start = start
+        self.end = end
+    }
+
+    /// Minutes from midnight, or nil when the clock string is not HH:mm.
+    public static func minutes(_ raw: String) -> Int? {
+        let parts = raw.split(separator: ":")
+        guard parts.count == 2,
+              let h = Int(parts[0]),
+              let m = Int(parts[1]),
+              (0...23).contains(h),
+              (0...59).contains(m) else { return nil }
+        return h * 60 + m
+    }
+
+    public static func normalizedClock(_ raw: String) -> String? {
+        guard let mins = minutes(raw) else { return nil }
+        return String(format: "%02d:%02d", mins / 60, mins % 60)
+    }
+
+    /// Quiet window. Equal start and end means the whole day. A later end than start wraps past midnight.
+    public func contains(date: Date, calendar: Calendar = .current) -> Bool {
+        guard enabled, let startM = Self.minutes(start), let endM = Self.minutes(end) else { return false }
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        let now = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        if startM == endM { return true }
+        if startM < endM { return now >= startM && now < endM }
+        return now >= startM || now < endM
+    }
+}
+
 public struct AurumQuietPrefs: Codable, Equatable, Sendable {
     public var quietMode: Bool
     public var readReceiptsEnabled: Bool
     public var highContrast: Bool
     public var mode: String
+    public var quietHours: AurumQuietHours
 
-    public init(quietMode: Bool = true, readReceiptsEnabled: Bool = false, highContrast: Bool = false, mode: String = "dark") {
+    public init(
+        quietMode: Bool = true,
+        readReceiptsEnabled: Bool = false,
+        highContrast: Bool = false,
+        mode: String = "dark",
+        quietHours: AurumQuietHours = AurumQuietHours()
+    ) {
         self.quietMode = quietMode
         self.readReceiptsEnabled = readReceiptsEnabled
         self.highContrast = highContrast
         self.mode = mode
+        self.quietHours = quietHours
+    }
+
+    /// Status banners stay quiet inside the scheduled window. Messages are still received.
+    public func suppressesStatusBanner(at date: Date, calendar: Calendar = .current) -> Bool {
+        quietHours.contains(date: date, calendar: calendar)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -472,6 +814,7 @@ public struct AurumQuietPrefs: Codable, Equatable, Sendable {
         case readReceiptsEnabled = "read_receipts_enabled"
         case highContrast = "high_contrast"
         case mode
+        case quietHours = "quiet_hours"
     }
 
     public init(from decoder: Decoder) throws {
@@ -480,5 +823,6 @@ public struct AurumQuietPrefs: Codable, Equatable, Sendable {
         readReceiptsEnabled = (try? c.decode(Bool.self, forKey: .readReceiptsEnabled)) ?? false
         highContrast = (try? c.decode(Bool.self, forKey: .highContrast)) ?? false
         mode = (try? c.decode(String.self, forKey: .mode)) ?? "dark"
+        quietHours = (try? c.decode(AurumQuietHours.self, forKey: .quietHours)) ?? AurumQuietHours()
     }
 }

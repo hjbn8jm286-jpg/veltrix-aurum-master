@@ -11,6 +11,7 @@ struct LettersView: View {
     @State private var selectedLetterId: String?
     @State private var searchText: String = ""
     @State private var showComposeSheet: Bool = false
+    @State private var showCapsuleSheet: Bool = false
 
     private var filteredLetters: [AurumLetter] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -65,9 +66,12 @@ struct LettersView: View {
                                     .lineLimit(1)
                                 Spacer()
                                 if letter.isCapsule == true {
-                                    Label("未来书信", systemImage: "clock")
-                                        .font(.caption2)
-                                        .foregroundStyle(AurumColors.accent(for: scheme))
+                                    Label(
+                                        letter.stationery == "time_capsule" ? "时间胶囊" : "未来书信",
+                                        systemImage: letter.stationery == "time_capsule" ? "lock.rectangle.on.rectangle" : "clock"
+                                    )
+                                    .font(.caption2)
+                                    .foregroundStyle(AurumColors.accent(for: scheme))
                                 }
                             }
                             Text(letter.locked == true ? "尚未到达预定送达时间（定时投递）" : (letter.body ?? ""))
@@ -127,14 +131,19 @@ struct LettersView: View {
 
                         if letter.locked == true {
                             VStack(spacing: 10) {
-                                Image(systemName: "clock.badge.checkmark")
+                                Image(systemName: letter.stationery == "time_capsule" ? "lock.rectangle.on.rectangle" : "clock.badge.checkmark")
                                     .font(.largeTitle)
                                     .foregroundStyle(AurumColors.accent(for: scheme))
-                                Text("未来书信定时投递中")
+                                Text(letter.stationery == "time_capsule" ? "时间胶囊尚未解锁" : "未来书信定时投递中")
                                     .font(.headline)
-                                Text("预定送达时间：\(letter.unlockAt ?? "未指定")（服务端/客户端定时投递机制，非密码学时间锁）")
+                                Text("预定解锁/送达：\(letter.unlockAt ?? "未指定")")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                Text(AurumTimeCapsule.defaultHonestyNote)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 24)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 40)
@@ -168,7 +177,13 @@ struct LettersView: View {
         .navigationSubtitle(store.aurumDomain?.myVmailAddress ?? "V-Mail Private 独立私人邮件域")
         .searchable(text: $searchText, placement: .toolbar, prompt: "搜索私人书信")
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    showCapsuleSheet = true
+                } label: {
+                    Label("时间胶囊", systemImage: "lock.rectangle.on.rectangle")
+                }
+                .disabled(!store.isBound)
                 Button {
                     showComposeSheet = true
                 } label: {
@@ -180,6 +195,13 @@ struct LettersView: View {
         .sheet(isPresented: $showComposeSheet) {
             ComposeLetterSheet().environmentObject(store)
         }
+        .sheet(isPresented: $showCapsuleSheet) {
+            CreateTimeCapsuleSheet().environmentObject(store)
+        }
+        .onAppear {
+            store.reloadTimeCapsules()
+            store.mergeCapsulesIntoLetters()
+        }
     }
 
     private func exportLetter(_ letter: AurumLetter) {
@@ -189,6 +211,62 @@ struct LettersView: View {
             let content = "# \(letter.title ?? "私人书信")\n\n\(letter.body ?? "")\n"
             try? content.write(to: url, atomically: true, encoding: .utf8)
         }
+    }
+}
+
+private struct CreateTimeCapsuleSheet: View {
+    @EnvironmentObject private var store: AurumAppStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var title: String = ""
+    @State private var message: String = ""
+    @State private var unlockDate: Date = Date().addingTimeInterval(86400 * 30)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("创建时间胶囊").font(.title3.weight(.semibold))
+                    Text("密封给未来的你们 · \(store.peerDisplayName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("取消") { dismiss() }
+            }
+
+            TextField("标题", text: $title)
+                .textFieldStyle(.roundedBorder)
+
+            TextEditor(text: $message)
+                .font(.system(.body, design: .serif))
+                .frame(minHeight: 180)
+                .padding(6)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+
+            DatePicker("解锁时刻", selection: $unlockDate, in: Date()...)
+            Text(AurumTimeCapsule.defaultHonestyNote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack {
+                Spacer()
+                Button("密封时间胶囊") {
+                    Task {
+                        let ok = await store.createTimeCapsule(
+                            title: title,
+                            message: message,
+                            unlockAt: unlockDate
+                        )
+                        if ok { dismiss() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.isBound)
+            }
+        }
+        .padding(20)
+        .frame(width: 560, height: 460)
     }
 }
 
@@ -207,7 +285,11 @@ private struct ComposeLetterSheet: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("撰写私人书信").font(.title3.weight(.semibold))
-                    Text("默认收件人：\(store.peerDisplayName) · 仅限当前独立私人邮件域（禁止 CC/BCC/群发）")
+                    Text(aurumText(
+                        store.language,
+                        "默认收件人：\(store.peerDisplayName) · 仅限当前独立私人邮件域（禁止抄送、密送与群发）",
+                        "To: \(store.peerDisplayName) · this private mailbox only (no copies, blind copies, or groups)"
+                    ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

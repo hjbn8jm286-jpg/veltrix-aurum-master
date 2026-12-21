@@ -15,13 +15,28 @@ struct MeView: View {
     @State private var backupPassphrase: String = ""
     @State private var showUnbindConfirm: Bool = false
     @State private var showDiagnostics: Bool = false
+    @State private var peerBundlePaste: String = ""
 
     var body: some View {
         Form {
+            Section("产品模式") {
+                LabeledContent("发行版", value: "\(AurumProductInfo.releaseName) · \(AurumProductInfo.codeName)")
+                LabeledContent("当前空间", value: store.productMode?.enTitle ?? "未选择")
+                LabeledContent("保险库", value: store.dataDirectory.path)
+                Button("返回 VITA / OPERA 模式选择") {
+                    store.returnToModeChooser()
+                }
+                Button("跨模式隔离探测 (probe-cross)") {
+                    let r = store.probeCrossModeIsolation()
+                    store.showBannerInternal(r.detail)
+                }
+            }
+
             Section("个人身份") {
                 LabeledContent("显示名称", value: store.identity?.displayName ?? "Traveler")
                 LabeledContent("AURUM 通信 ID", value: store.identity?.vid ?? "—")
                 LabeledContent("本机设备", value: "\(store.identity?.deviceLabel ?? "macOS") (\(store.identity?.deviceId ?? "—"))")
+                LabeledContent("核心后端", value: store.activeCoreBackend)
             }
 
             Section("唯一连接与 AURUM DOMAIN 专属域名") {
@@ -47,64 +62,109 @@ struct MeView: View {
                             }
                         }
                     }
+                    if store.zeroPythonMode {
+                        Button("复制回复配对码") {
+                            Task {
+                                if let code = await store.exportOwnIdentityBundleJSON() {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(code,forType:.string)
+                                    store.statusBanner = "请通过可信渠道交给对方并核对安全码"
+                                }
+                            }
+                        }
+                    }
                     Button("解除唯一绑定（任意一方可独立退出）", role: .destructive) {
                         showUnbindConfirm = true
                     }
                 } else {
                     LabeledContent("连接状态", value: "未绑定（当前无有效连接）")
-                    Button("生成 1:1 邀请码") {
-                        Task { await store.createInvite(ttlHours: 24) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AurumColors.accent(for: scheme))
+                    if !store.zeroPythonMode {
+                        Button("生成 1:1 邀请码") {
+                            Task { await store.createInvite(ttlHours: 24) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(AurumColors.accent(for: scheme))
 
-                    if let inv = store.latestInvite {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("最新邀请码：\(inv.inviteCode ?? "")")
-                                .font(.callout.monospaced())
-                                .textSelection(.enabled)
-                            Text("邀请令牌：\(inv.inviteToken ?? "")")
-                                .font(.caption.monospaced())
-                                .textSelection(.enabled)
-                            Button("复制邀请信息") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(
-                                    "code=\(inv.inviteCode ?? "") token=\(inv.inviteToken ?? "")",
-                                    forType: .string
-                                )
+                        if let inv = store.latestInvite {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("最新邀请码：\(inv.inviteCode ?? "")")
+                                    .font(.callout.monospaced())
+                                    .textSelection(.enabled)
+                                Text("邀请令牌：\(inv.inviteToken ?? "")")
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                                Button("复制邀请信息") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(
+                                        "code=\(inv.inviteCode ?? "") token=\(inv.inviteToken ?? "")",
+                                        forType: .string
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    if let pending = store.bindingStatus.pendingInvites, !pending.isEmpty {
-                        ForEach(pending) { inv in
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text("待确认邀请 \(inv.inviteCode ?? inv.inviteId)").font(.callout)
-                                    Text("状态：\(inv.status ?? "pending")").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if inv.status == "accepted" {
-                                    Button("双方主动确认绑定") {
-                                        Task { await store.confirmInvite(inviteId: inv.inviteId, expectedInviteeVid: inv.inviteeVid) }
+                        if let pending = store.bindingStatus.pendingInvites, !pending.isEmpty {
+                            ForEach(pending) { inv in
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text("待确认邀请 \(inv.inviteCode ?? inv.inviteId)").font(.callout)
+                                        Text("状态：\(inv.status ?? "pending")").font(.caption).foregroundStyle(.secondary)
                                     }
-                                    .buttonStyle(.borderedProminent)
+                                    Spacer()
+                                    if inv.status == "accepted" {
+                                        Button("双方主动确认绑定") {
+                                            Task { await store.confirmInvite(inviteId: inv.inviteId, expectedInviteeVid: inv.inviteeVid) }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("接受对方邀请").font(.subheadline.weight(.medium))
-                        HStack {
-                            TextField("邀请码", text: $acceptCode)
-                            TextField("邀请令牌", text: $acceptToken)
-                            Button("接受") {
-                                let c = acceptCode
-                                let t = acceptToken
-                                Task { await store.acceptInvite(code: c, token: t) }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("接受对方邀请").font(.subheadline.weight(.medium))
+                            HStack {
+                                TextField("邀请码", text: $acceptCode)
+                                TextField("邀请令牌", text: $acceptToken)
+                                Button("接受") {
+                                    let c = acceptCode
+                                    let t = acceptToken
+                                    Task { await store.acceptInvite(code: c, token: t) }
+                                }
+                                .disabled(acceptCode.isEmpty || acceptToken.isEmpty)
                             }
-                            .disabled(acceptCode.isEmpty || acceptToken.isEmpty)
+                        }
+
+                    }
+                    if store.zeroPythonMode {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(aurumText(store.language, "无脚本核心身份包互绑（双方各粘贴一次）", "Identity-bundle bind without the script core (each side pastes once)"))
+                                .font(.subheadline.weight(.medium))
+                            Text("先由一方分享配对码，另一方导入后复制回复配对码发回。双方核对安全码后，由生成回复码的一方先发送消息。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack {
+                                Button("复制本机身份包") {
+                                    Task {
+                                        if let json = await store.exportOwnIdentityBundleJSON() {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(json, forType: .string)
+                                            store.statusBanner = "本机身份包已复制"
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                            TextEditor(text: $peerBundlePaste)
+                                .font(.caption.monospaced())
+                                .frame(minHeight: 72)
+                            Button("粘贴对方身份包并绑定") {
+                                let json = peerBundlePaste
+                                peerBundlePaste = ""
+                                Task { await store.bindWithPeerIdentityBundleJSON(json) }
+                            }
+                            .disabled(peerBundlePaste.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
@@ -151,11 +211,20 @@ struct MeView: View {
                 }
             }
 
-            Section("免打扰、隐私、安全锁与显示") {
+            Section(aurumText(store.language, "免打扰、隐私、安全锁与显示", "Quiet, privacy, lock, and display")) {
+                Picker(aurumText(store.language, "界面语言", "Language"), selection: Binding(
+                    get: { store.language },
+                    set: { store.setLanguage($0) }
+                )) {
+                    ForEach(AurumLanguage.allCases) { language in
+                        Text(language.label).tag(language)
+                    }
+                }
                 Toggle("静谧免打扰模式", isOn: Binding(
                     get: { store.quietPrefs.quietMode },
                     set: { v in Task { await store.updatePrefs(quietMode: v) } }
                 ))
+                QuietHoursControls()
                 Toggle("允许发送已读回执（默认关闭）", isOn: Binding(
                     get: { store.quietPrefs.readReceiptsEnabled },
                     set: { v in Task { await store.updatePrefs(readReceipts: v) } }
@@ -178,10 +247,14 @@ struct MeView: View {
                         Text(m.label).tag(m)
                     }
                 }
+                Toggle("启用触控 ID / 系统密码应用锁（失焦后锁定）", isOn: Binding(
+                    get: { store.biometricLockEnabled },
+                    set: { store.setBiometricLockEnabled($0) }
+                ))
                 HStack {
-                    Text("触控 ID / 系统密码应用锁")
+                    Text("立即锁定")
                     Spacer()
-                    Button("立即锁定应用 (⌘L)") {
+                    Button("锁定应用 (⌘L)") {
                         store.lockApp()
                     }
                 }
@@ -200,7 +273,23 @@ struct MeView: View {
                         }
                     }
                     .disabled(backupPassphrase.count < 8)
+                    Button("恢复加密备份…") {
+                        let panel = NSOpenPanel()
+                        panel.allowsMultipleSelection = false
+                        panel.canChooseDirectories = false
+                        if panel.runModal() == .OK, let url = panel.url {
+                            let bp = backupPassphrase
+                            backupPassphrase = ""
+                            Task { await store.restoreEncryptedBackup(passphrase: bp, from: url) }
+                        }
+                    }
+                    .disabled(backupPassphrase.count < 8)
                 }
+                Text(store.zeroPythonMode
+                     ? "Zero-Python：AES-256-GCM 口令备份（Rust 核心）"
+                     : "Hybrid：Scrypt + AES-256-GCM 口令备份（IPC）")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 Button("导出个人明文归档（永不受一年纪念书限制）…") {
                     let panel = NSSavePanel()
                     panel.nameFieldStringValue = "aurum-iv-personal-archive.json"
@@ -230,6 +319,51 @@ struct MeView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("解除绑定不需要对方批准。解绑后将停止新消息与旧关系未来书信投递，旧专属域名永久退役，但你仍可导出有权访问的个人历史数据。")
+        }
+    }
+}
+
+/// Scheduled quiet window. Messages still arrive; status banners stay hidden inside the window.
+private struct QuietHoursControls: View {
+    @EnvironmentObject private var store: AurumAppStore
+    @State private var start: String = "22:00"
+    @State private var end: String = "08:00"
+
+    var body: some View {
+        Toggle("安静时段", isOn: Binding(
+            get: { store.quietPrefs.quietHours.enabled },
+            set: { enabled in
+                Task {
+                    await store.updatePrefs(
+                        quietHoursEnabled: enabled,
+                        quietHoursStart: start,
+                        quietHoursEnd: end
+                    )
+                }
+            }
+        ))
+        .onAppear {
+            start = store.quietPrefs.quietHours.start
+            end = store.quietPrefs.quietHours.end
+        }
+        if store.quietPrefs.quietHours.enabled {
+            TextField("开始（HH:mm）", text: $start)
+                .onSubmit { saveClocks() }
+            TextField("结束（HH:mm）", text: $end)
+                .onSubmit { saveClocks() }
+            Text("时段内不弹出状态横幅。消息、信件仍会收下。跨午夜（如 22:00–08:00）有效。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func saveClocks() {
+        Task {
+            await store.updatePrefs(
+                quietHoursEnabled: true,
+                quietHoursStart: start,
+                quietHoursEnd: end
+            )
         }
     }
 }

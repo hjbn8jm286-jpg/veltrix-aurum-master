@@ -1,6 +1,7 @@
 import CAurumCoreFFI
 import Foundation
 import SwiftUI
+import UIKit
 
 public enum AurumIOSCoreError: Error, LocalizedError {
     case engineClosed
@@ -96,70 +97,450 @@ public final class AppStore: ObservableObject {
     @Published public var aurumDomainUri: String = ""
     @Published public var vmailPrivateAddress: String = ""
     @Published public var safetyNumber: String = ""
+    public internal(set) var nativeRelay = AurumZeroPythonRelay()
+    @Published var mediaTypes = [String:String]()
+    @Published var files = [String:String]()
+    @Published var delivery = [String:String]()
+    @Published var readSent = Set<String>()
     @Published public var messages: [ChatLine] = []
     @Published public var letters: [LetterItem] = []
     @Published public var memories: [MemoryItem] = []
+    @Published public var timeCapsules: [AurumTimeCapsule] = []
+    @Published public var language: AurumIOSLanguage = {
+        let raw = UserDefaults.standard.string(forKey: AurumIOSLanguage.defaultsKey) ?? AurumIOSLanguage.zh.rawValue
+        return AurumIOSLanguage(rawValue: raw) ?? .zh
+    }()
     @Published public var quietMode: Bool = true
+
+    public func setLanguage(_ language: AurumIOSLanguage) {
+        self.language = language
+        UserDefaults.standard.set(language.rawValue, forKey: AurumIOSLanguage.defaultsKey)
+    }
     @Published public var readReceiptsEnabled: Bool = false
+    @Published public var quietHours = AurumIOSQuietHours()
     @Published public var colorScheme: ColorScheme? = .dark
     @Published public var lastError: String? = nil
     @Published public var bookUnlocked: Bool = false
     @Published public var coreVersion: String = IOSRustEngine.abiVersion
+    @Published public var productMode: AurumIOSProductMode? = nil
+    @Published public var needsModeChooser: Bool = true
+    @Published public var selectedOperaTab: AurumOperaTab = .work
+    @Published public var operaWorks: [AurumOperaWorkItem] = []
+    @Published public var operaDocs: [AurumOperaDocItem] = []
+    @Published public var operaTasks: [AurumOperaTaskItem] = []
+    @Published public var operaMeta: [String: String] = [:]
+    @Published public var localVid: String = ""
+    @Published public var peerVid: String = ""
+    @Published public var relationshipId: String = ""
+    @Published public var localDisplayName: String = "iPhone Owner"
 
-    public let identity: DeviceIdentity
-    public let stateFile: URL
+    public private(set) var identity: DeviceIdentity
+    public private(set) var stateFile: URL
+    public private(set) var dataRoot: URL
     public private(set) var engine: IOSRustEngine?
+    public private(set) var operaStore: OperaLocalStore?
+    public private(set) var timeCapsuleStore: AurumTimeCapsuleStore?
+    public private(set) var operaEngine: OperaEngine?
+    @Published public var operaLastInvoke: String = ""
+    @Published public var operaSurfaceLine: String = ""
+    private var displayName: String
+    private var passphraseOverride: String?
 
     public init(dataDirectory: URL? = nil, passphraseOverride: String? = nil, displayName: String = "iPhone Owner") {
-        let dir = dataDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        self.dataRoot = dataDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("AURUMIV-Core", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        self.stateFile = dir.appendingPathComponent("aurum_state.enc")
-        self.identity = DeviceIdentity.loadOrCreate()
+        try? FileManager.default.createDirectory(at: self.dataRoot, withIntermediateDirectories: true)
+        // Placeholder until mode chosen — real path is modes/{vita|opera}/aurum_state.enc
+        self.stateFile = self.dataRoot.appendingPathComponent("aurum_state.enc")
+        self.identity = DeviceIdentity(deviceId:"",label:"iOS")
+        self.displayName = displayName
+        self.passphraseOverride = passphraseOverride
 
-        let pass = passphraseOverride ?? Self.loadOrCreateVaultPassphrase()
+        if let raw = UserDefaults.standard.string(forKey: "aurum.ios.productMode"),
+           let mode = AurumIOSProductMode(rawValue: raw) {
+            // Defer heavy open to enterProductMode to keep init lightweight for chooser.
+            self.productMode = mode
+            self.needsModeChooser = false
+            Task { @MainActor in
+                if self.productMode == mode && self.engine == nil &&
+                    (self.passphraseOverride != nil || UIApplication.shared.applicationState != .background) {
+                    self.enterProductMode(mode)
+                }
+            }
+        } else {
+            self.needsModeChooser = true
+            self.productMode = nil
+        }
+    }
+
+    func resumeVault() {
+        if let mode = productMode, engine == nil, !needsModeChooser,
+           UIApplication.shared.isProtectedDataAvailable {
+            enterProductMode(mode)
+        }
+        nativeRelay.becameActive()
+    }
+
+    func refreshMailbox() async {
+        guard productMode == .vita, !needsModeChooser, !Task.isCancelled else { return }
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            // Keep an opted-in request alive without touching locked credentials.
+            if UserDefaults.standard.bool(forKey:"aurum.ios.refreshScheduled") {
+                AurumZeroPythonRelay.rescheduleWhileLocked()
+            }
+            return
+        }
+        if engine == nil, UserDefaults.standard.bool(forKey:"aurum.ios.refreshScheduled") {
+            enterProductMode(.vita)
+        }
+        await nativeRelay.backgroundSync()
+    }
+
+    public func enterProductMode(_ mode: AurumIOSProductMode) {
+        engine?.close()
+        nativeRelay.stop()
+        mediaTypes = [:]
+        files = [:]; delivery = [:]; readSent = []
+        engine = nil
+        clearOperaSession()
+        messages = []; letters = []; memories = []; timeCapsules = []
+        bound = false; peerName = "未绑定"; safetyNumber = ""
+        localVid = ""; peerVid = ""; relationshipId = ""
+        productMode = mode
+        needsModeChooser = false
+        UserDefaults.standard.set(mode.rawValue, forKey: "aurum.ios.productMode")
+
+        guard passphraseOverride != nil || UIApplication.shared.isProtectedDataAvailable else {
+            lastError = "设备已锁定，请解锁后继续"
+            return
+        }
+        let modeDir = dataRoot.appendingPathComponent("modes/\(mode.rawValue)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: modeDir, withIntermediateDirectories: true)
+        // Migrate legacy single-vault into vita once.
+        if mode == .vita {
+            let legacy = dataRoot.appendingPathComponent("aurum_state.enc")
+            let dest = modeDir.appendingPathComponent("aurum_state.enc")
+            if FileManager.default.fileExists(atPath: legacy.path),
+               !FileManager.default.fileExists(atPath: dest.path) {
+                do { try FileManager.default.copyItem(at:legacy,to:dest) }
+                catch { lastError = "未能复制原资料，已停止打开以保护原件"; return }
+            }
+        }
+        stateFile = modeDir.appendingPathComponent("aurum_state.enc")
         do {
+            let pass: String
+            if let passphraseOverride {
+                pass = passphraseOverride
+                identity = DeviceIdentity(deviceId:"isolated",label:"iOS")
+            } else {
+                pass = try Self.resolveVaultKey(for:mode,existing:FileManager.default.fileExists(atPath:stateFile.path),
+                    read:KeychainStore.read,insert:KeychainStore.set)
+                identity = try DeviceIdentity.loadOrCreate()
+            }
+            timeCapsuleStore = AurumTimeCapsuleStore(root:modeDir,sealPassphrase:pass)
             let eng = try IOSRustEngine(
-                stateFile: self.stateFile,
+                stateFile: stateFile,
                 passphrase: pass,
                 displayName: displayName,
                 deviceLabel: identity.label
             )
-            self.engine = eng
+            engine = eng
+            if mode == .vita {
+                try nativeRelay.attach(endpoint:ProcessInfo.processInfo.environment["AURUM_RELAY_URL"],
+                    engine:{ op,args in try eng.invoke(op:op,args:args) },
+                    refresh:{ [weak self] in try? self?.reloadFromRustCore() })
+            }
+            coreVersion = IOSRustEngine.abiVersion
             try reloadFromRustCore()
+            if mode == .opera {
+                operaStore = OperaLocalStore(root: modeDir, sealPassphrase: pass)
+                operaEngine = OperaEngine(root: modeDir, sealPassphrase: pass)
+                reloadOperaWorkspace()
+                selectedOperaTab = .work
+                operaSurfaceLine = operaEngine?.invoke("surface") ?? ""
+                _ = operaEngine?.invoke("eco discover")
+                _ = operaEngine?.invoke("prisma attest")
+            }
+            reloadTimeCapsules()
+            mergeCapsulesIntoLetters()
+            lastError = nil
         } catch {
-            self.lastError = error.localizedDescription
+            lastError = error.localizedDescription
         }
     }
 
-    private static func loadOrCreateVaultPassphrase() -> String {
-        if let data = KeychainStore.get(account: "aurum-vault-passphrase"),
-           let s = String(data: data, encoding: .utf8), !s.isEmpty {
-            return s
+    public func returnToModeChooser() {
+        engine?.close()
+        nativeRelay.stop()
+        mediaTypes = [:]
+        files = [:]; delivery = [:]; readSent = []
+        engine = nil
+        clearOperaSession()
+        timeCapsuleStore = nil
+        timeCapsules = []
+        productMode = nil
+        needsModeChooser = true
+        messages = []; letters = []; memories = []
+        localVid = ""; peerVid = ""; relationshipId = ""
+        UserDefaults.standard.removeObject(forKey: "aurum.ios.productMode")
+    }
+
+    public func reloadOperaWorkspace() {
+        if let engine = operaEngine {
+            engine.reloadFromDisk()
+            let snap = engine.state
+            operaWorks = snap.works
+            operaDocs = snap.docs
+            operaTasks = snap.tasks
+            operaMeta = [
+                "format": "aurum-opera-doc-v1",
+                "runtime": "apple-ios-opera",
+                "sealed": "aes-256-gcm",
+                "prisma": (snap.prismaBackend == "host" || snap.prismaObjectId != nil) ? "1" : "0",
+                "prisma_backend": snap.prismaBackend,
+                "rel_phase": snap.relPhase,
+                "meet": snap.meetState,
+                "vtx": snap.vtxState,
+                "vhub": "\(snap.vhubTasks.count)",
+                "production_clearance": "false",
+                "live_market": "0",
+            ]
+            if let store = operaStore {
+                store.saveWorks(operaWorks)
+                store.saveDocs(operaDocs)
+                store.saveTasks(operaTasks)
+                store.saveMeta(operaMeta)
+            }
+            return
         }
-        let generated = "AURUM-IOS-" + UUID().uuidString + "-" + UUID().uuidString
-        try? KeychainStore.set(Data(generated.utf8), account: "aurum-vault-passphrase")
+        guard let store = operaStore else { return }
+        operaWorks = store.loadWorks()
+        operaDocs = store.loadDocs()
+        operaTasks = store.loadTasks()
+        operaMeta = store.loadMeta()
+    }
+
+    @discardableResult
+    public func invokeOpera(_ command: String) -> String {
+        guard productMode == .opera, let engine = operaEngine else { return "ERR|E_PERM|not_opera" }
+        let line = engine.invoke(command)
+        operaLastInvoke = line
+        reloadOperaWorkspace()
+        operaSurfaceLine = engine.invoke("surface")
+        return line
+    }
+
+    public func ensureOperaRelationActive() {
+        guard let engine = operaEngine else { return }
+        if engine.state.relPhase != "Active" || !engine.state.bound {
+            _ = invokeOpera("rel establish peer-opera-counterpart")
+        }
+    }
+
+    public func addOperaWork(body: String, kind: String = "work") {
+        guard productMode == .opera else { return }
+        if operaEngine != nil {
+            ensureOperaRelationActive()
+            _ = invokeOpera(kind == "work-letter" ? "work-letter \(body)" : "work \(body)")
+            return
+        }
+        guard let store = operaStore else { return }
+        let clean = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var items = operaWorks
+        items.insert(AurumOperaWorkItem(kind: kind, body: clean), at: 0)
+        operaWorks = items
+        store.saveWorks(items)
+    }
+
+    public func addOperaDoc(title: String, body: String) {
+        guard productMode == .opera else { return }
+        if operaEngine != nil {
+            ensureOperaRelationActive()
+            _ = invokeOpera("doc import \(title)|\(body)")
+            return
+        }
+        guard let store = operaStore else { return }
+        var items = operaDocs
+        items.insert(AurumOperaDocItem(title: title, body: body), at: 0)
+        operaDocs = items
+        store.saveDocs(items)
+    }
+
+    public func revokeOperaDoc(id: String) {
+        guard productMode == .opera else { return }
+        if operaEngine != nil {
+            _ = invokeOpera("doc revoke \(id)")
+            return
+        }
+        guard let store = operaStore else { return }
+        operaDocs = operaDocs.map { doc in
+            var d = doc
+            if d.id == id { d.revoked = true }
+            return d
+        }
+        store.saveDocs(operaDocs)
+    }
+
+    public func addOperaTask(title: String) {
+        guard productMode == .opera else { return }
+        if operaEngine != nil {
+            ensureOperaRelationActive()
+            _ = invokeOpera("task create \(title)")
+            return
+        }
+        guard let store = operaStore else { return }
+        var items = operaTasks
+        items.insert(AurumOperaTaskItem(title: title), at: 0)
+        operaTasks = items
+        store.saveTasks(items)
+    }
+
+    public func setOperaTaskStatus(id: String, status: String) {
+        guard productMode == .opera else { return }
+        if operaEngine != nil {
+            let verb: String
+            switch status {
+            case "accepted": verb = "accept"
+            case "confirmed": verb = "confirm"
+            case "delivered": verb = "deliver"
+            case "running": verb = "run"
+            default: verb = status
+            }
+            _ = invokeOpera("task \(verb) \(id)")
+            return
+        }
+        guard let store = operaStore else { return }
+        operaTasks = operaTasks.map { task in
+            var t = task
+            if t.id == id { t.status = status }
+            return t
+        }
+        store.saveTasks(operaTasks)
+    }
+
+    private func clearOperaSession() {
+        operaWorks = []
+        operaDocs = []
+        operaTasks = []
+        operaMeta = [:]
+        operaStore = nil
+        operaEngine = nil
+        operaLastInvoke = ""
+        operaSurfaceLine = ""
+        selectedOperaTab = .work
+    }
+
+    static func resolveVaultKey(for mode:AurumIOSProductMode, existing:Bool,
+                                read:(String) throws -> Data?, insert:(Data,String) throws -> Void) throws -> String {
+        let account = "aurum-vault-passphrase.\(mode.rawValue)"
+        func decode(_ raw:Data) throws -> String {
+            guard let text = String(data:raw,encoding:.utf8), !text.isEmpty else { throw URLError(.cannotDecodeContentData) }
+            return text
+        }
+        if let raw = try read(account) { return try decode(raw) }
+        if mode == .vita, let legacy = try read("aurum-vault-passphrase") {
+            let text = try decode(legacy)
+            try insert(legacy,account)
+            return text
+        }
+        guard !existing else { throw URLError(.userAuthenticationRequired) }
+        let generated = "AURUM-IOS-\(mode.rawValue)-" + UUID().uuidString
+        try insert(Data(generated.utf8),account)
         return generated
+    }
+
+    /// Persist Quiet Space into the Rust vault. `quiet_hours` round-trips once the core includes that field.
+    public func persistQuiet(
+        quietMode newQuiet: Bool? = nil,
+        readReceipts newReceipts: Bool? = nil,
+        quietHoursEnabled: Bool? = nil,
+        quietHoursStart: String? = nil,
+        quietHoursEnd: String? = nil
+    ) {
+        guard let eng = engine else {
+            lastError = "核心未打开"
+            return
+        }
+        var args: [String: Any] = [:]
+        if let newQuiet { args["quiet_mode"] = newQuiet }
+        if let newReceipts { args["read_receipts"] = newReceipts }
+        if quietHoursEnabled != nil || quietHoursStart != nil || quietHoursEnd != nil {
+            let startRaw = quietHoursStart ?? quietHours.start
+            let endRaw = quietHoursEnd ?? quietHours.end
+            guard let start = AurumIOSQuietHours.normalizedClock(startRaw),
+                  let end = AurumIOSQuietHours.normalizedClock(endRaw) else {
+                lastError = "安静时段需要 24 小时制 HH:mm，例如 22:00 与 08:00"
+                return
+            }
+            args["quiet_hours"] = [
+                "enabled": quietHoursEnabled ?? quietHours.enabled,
+                "start": start,
+                "end": end,
+            ]
+        }
+        do {
+            _ = try eng.invoke(op: "settings.update", args: args)
+            try reloadFromRustCore()
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 
     public func reloadFromRustCore() throws {
         guard let eng = engine else { throw AurumIOSCoreError.engineClosed }
         let snap = try eng.invoke(op: "core.snapshot")
+        if let identity = snap["identity"] as? [String: Any] {
+            localVid = (identity["v_id"] as? String) ?? (identity["vid"] as? String) ?? localVid
+            localDisplayName = (identity["display_name"] as? String) ?? localDisplayName
+        }
+        if localVid.isEmpty, let eng = engine {
+            if let bundle = try? eng.invoke(op: "identity.bundle") {
+                localVid = (bundle["v_id"] as? String) ?? localVid
+                localDisplayName = (bundle["display_name"] as? String) ?? localDisplayName
+            }
+        }
         if let binding = snap["binding"] as? [String: Any], (binding["bound"] as? Bool) == true {
             bound = true
-            peerName = (binding["peer_name"] as? String) ?? "唯一连接"
+            peerName = (binding["peer_name"] as? String)
+                ?? (binding["peer_display_name"] as? String)
+                ?? "唯一连接"
+            peerVid = (binding["peer_vid"] as? String) ?? peerVid
+            relationshipId = (binding["relationship_id"] as? String) ?? relationshipId
             aurumDomainUri = (binding["aurum_domain_uri"] as? String) ?? ""
             vmailPrivateAddress = (binding["self_private_email"] as? String) ?? ""
             safetyNumber = (binding["safety_number"] as? String) ?? ""
+        } else if let bs = snap["binding_status"] as? [String: Any],
+                  (bs["bound"] as? Bool) == true,
+                  let binding = bs["binding"] as? [String: Any] {
+            bound = true
+            peerName = (binding["peer_display_name"] as? String) ?? (binding["peer_vid"] as? String) ?? "唯一连接"
+            peerVid = (binding["peer_vid"] as? String) ?? ""
+            relationshipId = (binding["relationship_id"] as? String) ?? ""
+            safetyNumber = (snap["safety_number"] as? String) ?? safetyNumber
         } else {
             bound = false
             peerName = "未绑定"
+            peerVid = ""
+            relationshipId = ""
             aurumDomainUri = ""
             vmailPrivateAddress = ""
             safetyNumber = ""
         }
 
+        delivery = snap["delivery"] as? [String:String] ?? [:]
+        readSent = Set(snap["read_sent"] as? [String] ?? [])
         let rawMsgs = (snap["messages"] as? [[String: Any]]) ?? []
+        mediaTypes = [:]
+        files = [:]
+        for m in rawMsgs {
+            if let id = m["msg_id"] as? String, let att = m["attachment"] as? [String:Any],
+               let name = att["filename"] as? String {
+                files[id] = name
+                mediaTypes[id] = att["mime_type"] as? String
+            }
+        }
         messages = rawMsgs.compactMap { m in
             guard let id = m["msg_id"] as? String, let text = m["body"] as? String else { return nil }
             let dir: ChatLine.Direction = (m["direction"] as? String) == "out" ? .out : .in
@@ -169,23 +550,138 @@ public final class AppStore: ObservableObject {
 
         let rawLetters = (snap["letters"] as? [[String: Any]]) ?? []
         letters = rawLetters.compactMap { l in
-            guard let id = l["letter_id"] as? String,
-                  let title = l["subject"] as? String,
-                  let body = l["body"] as? String else { return nil }
+            guard let id = l["letter_id"] as? String ?? l["id"] as? String else { return nil }
+            let title = (l["subject"] as? String) ?? (l["title"] as? String) ?? "私人书信"
+            let body = (l["body"] as? String) ?? ""
             let deliver = (l["deliver_at"] as? Double).map { Date(timeIntervalSince1970: $0) }
-            return LetterItem(id: id, title: title, body: body, deliverAt: deliver)
+                ?? (l["unlock_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
+            let locked = (l["locked"] as? Bool) ?? (deliver.map { $0 > Date() } ?? false)
+            return LetterItem(
+                id: id,
+                title: title,
+                body: locked ? "" : body,
+                deliverAt: deliver,
+                isCapsule: (l["is_capsule"] as? Bool) ?? (deliver != nil),
+                locked: locked,
+                stationery: (l["stationery"] as? String) ?? "letter"
+            )
         }
 
-        let rawMemories = (snap["memories"] as? [[String: Any]]) ?? []
+        let rawMemories = (snap["memories"] as? [[String: Any]])
+            ?? (snap["archive_memories"] as? [[String: Any]])
+            ?? []
         memories = rawMemories.compactMap { mem in
-            guard let id = mem["entry_id"] as? String,
-                  let title = mem["title"] as? String,
-                  let body = mem["body"] as? String else { return nil }
+            guard let id = mem["entry_id"] as? String ?? mem["memory_id"] as? String,
+                  let title = mem["title"] as? String else { return nil }
+            let body = (mem["body"] as? String) ?? (mem["story"] as? String) ?? ""
             return MemoryItem(id: id, title: title, story: body, starred: (mem["starred"] as? Bool) ?? false)
         }
 
         if let book = snap["book"] as? [String: Any] {
             bookUnlocked = (book["unlocked"] as? Bool) ?? false
+        }
+        if let settings = snap["settings"] as? [String: Any] {
+            if let quiet = settings["quiet_mode"] as? Bool { quietMode = quiet }
+            if let receipts = settings["read_receipts"] as? Bool { readReceiptsEnabled = receipts }
+            if let hours = settings["quiet_hours"] as? [String: Any] {
+                quietHours.enabled = (hours["enabled"] as? Bool) ?? quietHours.enabled
+                if let start = hours["start"] as? String { quietHours.start = start }
+                if let end = hours["end"] as? String { quietHours.end = end }
+            }
+        }
+        reloadTimeCapsules()
+        mergeCapsulesIntoLetters()
+    }
+
+    public func currentConstellation() -> AurumConstellation.Map {
+        guard bound, !relationshipId.isEmpty, !localVid.isEmpty, !peerVid.isEmpty else {
+            return .unbound
+        }
+        let starred = memories.filter(\.starred).map {
+            AurumConstellation.StarredMemory(
+                memoryId: $0.id,
+                title: $0.title,
+                memoryDate: nil,
+                memoryType: "story"
+            )
+        }
+        return AurumConstellation.build(
+            relationshipId: relationshipId,
+            localVid: localVid,
+            peerVid: peerVid,
+            localDisplayName: localDisplayName,
+            peerDisplayName: peerName,
+            starred: starred
+        )
+    }
+
+    public func reloadTimeCapsules() {
+        timeCapsules = timeCapsuleStore?.list() ?? []
+    }
+
+    public func mergeCapsulesIntoLetters() {
+        let now = Date()
+        let mapped = timeCapsules.map { cap -> LetterItem in
+            let gate = cap.gated(at: now)
+            let unlock = ISO8601DateFormatter().date(from: cap.unlockAt)
+            return LetterItem(
+                id: cap.capsuleId,
+                title: cap.title,
+                body: gate.visibleMessage ?? "",
+                deliverAt: unlock,
+                isCapsule: true,
+                locked: !gate.unlocked,
+                stationery: "time_capsule"
+            )
+        }
+        let ordinary = letters.filter { $0.stationery != "time_capsule" }
+        letters = ordinary + mapped
+    }
+
+    @discardableResult
+    public func createTimeCapsule(title: String, message: String, unlockAt: Date) -> Bool {
+        guard bound, !relationshipId.isEmpty, let store = timeCapsuleStore else {
+            lastError = "需先建立唯一连接才能创建时间胶囊"
+            return false
+        }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        let cap = AurumTimeCapsule(
+            relationshipId: relationshipId,
+            title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "时间胶囊" : title,
+            message: message,
+            unlockAt: iso.string(from: unlockAt),
+            senderVid: localVid.isEmpty ? identity.deviceId : localVid,
+            senderName: localDisplayName
+        )
+        do {
+            _ = try store.upsert(cap)
+            reloadTimeCapsules()
+            mergeCapsulesIntoLetters()
+            lastError = nil
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    public func toggleMemoryStar(_ item: MemoryItem) {
+        guard let eng = engine else { return }
+        do {
+            _ = try eng.invoke(op: "memory.toggle_star", args: [
+                "entry_id": item.id,
+                "starred": !item.starred,
+            ])
+            try reloadFromRustCore()
+        } catch {
+            // Local optimistic toggle if Rust op unavailable.
+            memories = memories.map { m in
+                m.id == item.id
+                    ? MemoryItem(id: m.id, title: m.title, story: m.story, starred: !m.starred)
+                    : m
+            }
+            lastError = error.localizedDescription
         }
     }
 
@@ -228,13 +724,10 @@ public final class AppStore: ObservableObject {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let eng = engine else { return nil }
         do {
-            let env: [String: Any]
-            if bound {
-                env = try eng.invoke(op: "message.seal", args: ["kind": "chat", "body": clean])
-            } else {
-                env = try eng.invoke(op: "message.local_send", args: ["body": clean])
-            }
-            try reloadFromRustCore()
+            guard bound else { lastError = "请先配对，草稿已保留"; return nil }
+            let env = try eng.invoke(op:"delivery.enqueue",args:["kind":"chat","body":clean])
+            nativeRelay.queued()
+            try? reloadFromRustCore()
             lastError = nil
             return env
         } catch {
@@ -255,6 +748,12 @@ public final class AppStore: ObservableObject {
     @discardableResult
     public func sendPrivateLetter(subject: String, body: String, deliverAt: Date? = nil) throws -> [String: Any] {
         guard let eng = engine else { throw AurumIOSCoreError.engineClosed }
+        if deliverAt == nil {
+            let result = try eng.invoke(op:"delivery.enqueue",args:["kind":"letter","body":subject+"\n\n"+body])
+            nativeRelay.queued()
+            try reloadFromRustCore()
+            return result
+        }
         var args: [String: Any] = ["subject": subject, "body": body]
         if let d = deliverAt { args["deliver_at"] = UInt64(d.timeIntervalSince1970) }
         let res = try eng.invoke(op: "letter.send_local", args: args)
@@ -297,6 +796,27 @@ public struct LetterItem: Identifiable {
     public let title: String
     public let body: String
     public let deliverAt: Date?
+    public let isCapsule: Bool
+    public let locked: Bool
+    public let stationery: String
+
+    public init(
+        id: String,
+        title: String,
+        body: String,
+        deliverAt: Date? = nil,
+        isCapsule: Bool = false,
+        locked: Bool = false,
+        stationery: String = "letter"
+    ) {
+        self.id = id
+        self.title = title
+        self.body = body
+        self.deliverAt = deliverAt
+        self.isCapsule = isCapsule
+        self.locked = locked
+        self.stationery = stationery
+    }
 }
 
 public struct MemoryItem: Identifiable {
@@ -306,17 +826,47 @@ public struct MemoryItem: Identifiable {
     public let starred: Bool
 }
 
+public enum AurumIOSLanguage: String, CaseIterable, Identifiable {
+    case zh
+    case en
+    public static let defaultsKey = "aurum.ios.language"
+    public var id: String { rawValue }
+    public var label: String { self == .zh ? "中文" : "English" }
+}
+
+public struct AurumIOSQuietHours: Equatable {
+    public var enabled: Bool
+    public var start: String
+    public var end: String
+
+    public init(enabled: Bool = false, start: String = "22:00", end: String = "08:00") {
+        self.enabled = enabled
+        self.start = start
+        self.end = end
+    }
+
+    public static func normalizedClock(_ raw: String) -> String? {
+        let parts = raw.split(separator: ":")
+        guard parts.count == 2,
+              let hour = Int(parts[0]),
+              let minute = Int(parts[1]),
+              (0...23).contains(hour),
+              (0...59).contains(minute) else { return nil }
+        return String(format: "%02d:%02d", hour, minute)
+    }
+}
+
 public struct DeviceIdentity {
     public let deviceId: String
     public let label: String
 
-    public static func loadOrCreate() -> DeviceIdentity {
-        if let data = KeychainStore.get(account: "device-id"),
-           let id = String(data: data, encoding: .utf8) {
-            return DeviceIdentity(deviceId: id, label: "iPhone")
+    static func loadOrCreate() throws -> DeviceIdentity {
+        if let data = try KeychainStore.read(account:"device-id") {
+            guard let id = String(data:data,encoding:.utf8), !id.isEmpty else { throw URLError(.cannotDecodeContentData) }
+            return DeviceIdentity(deviceId:id,label:"iOS")
         }
         let id = "ios_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(14)
-        try? KeychainStore.set(Data(id.utf8), account: "device-id")
-        return DeviceIdentity(deviceId: String(id), label: "iPhone")
+        try KeychainStore.set(Data(id.utf8), account: "device-id")
+        return DeviceIdentity(deviceId: String(id), label: "iOS")
     }
 }

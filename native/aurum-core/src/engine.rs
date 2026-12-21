@@ -22,7 +22,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -127,6 +127,9 @@ pub struct PeerBinding {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
+    // Local provenance only. Never trust an attachment's own claim about its conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_domain: Option<String>,
     pub msg_id: String,
     pub direction: String, // "out" | "in"
     pub sender_vid: String,
@@ -137,6 +140,12 @@ pub struct ChatMessage {
     pub recalled: bool,
     pub edited: bool,
     pub reply_to: Option<String>,
+    /// Local + peer reactions keyed by actor VID. Older vaults deserialize as empty.
+    #[serde(default)]
+    pub reactions: BTreeMap<String, String>,
+    /// Optional encrypted attachment descriptor (keys travel inside Olm; blob on relay).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +197,34 @@ pub struct CollabTodo {
     pub created_at: u64,
 }
 
+fn default_quiet_start() -> String {
+    "22:00".to_string()
+}
+
+fn default_quiet_end() -> String {
+    "08:00".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuietHours {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_quiet_start")]
+    pub start: String,
+    #[serde(default = "default_quiet_end")]
+    pub end: String,
+}
+
+impl Default for QuietHours {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start: default_quiet_start(),
+            end: default_quiet_end(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
     pub schema_version: u32,
@@ -214,11 +251,22 @@ pub struct PersistedState {
     pub read_receipts: bool,
     pub theme: String,
     #[serde(default)]
+    pub quiet_hours: QuietHours,
+    #[serde(default)]
     pub max_trusted_utc_secs: u64,
+    #[serde(default)]
+    outbox: Vec<Value>,
+    #[serde(default)]
+    delivery: BTreeMap<String, String>,
+    #[serde(default)]
+    received: BTreeMap<String, String>,
+    #[serde(default)]
+    read_sent: HashSet<String>,
 }
 
 pub struct AurumEngine {
     state_path: PathBuf,
+    staging: bool,
     storage_key: [u8; 32],
     pickle_key: [u8; 32],
     state: PersistedState,
@@ -290,13 +338,19 @@ impl AurumEngine {
                 quiet_mode: true,
                 read_receipts: false,
                 theme: "obsidian".to_string(),
+                quiet_hours: QuietHours::default(),
                 max_trusted_utc_secs: now_secs(),
+                outbox: Vec::new(),
+                delivery: BTreeMap::new(),
+                received: BTreeMap::new(),
+                read_sent: HashSet::new(),
             };
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
             let eng = Self {
                 state_path: path,
+            staging: false,
                 storage_key,
                 pickle_key,
                 state: s,
@@ -312,13 +366,25 @@ impl AurumEngine {
         }
         Ok(Self {
             state_path: path,
+            staging: false,
             storage_key,
             pickle_key,
             state,
         })
     }
 
+    fn transaction(&mut self, operation: impl FnOnce(&mut Self) -> Result<Value>) -> Result<Value> {
+        let old = self.state.clone();
+        self.staging = true;
+        let result = operation(self);
+        self.staging = false;
+        let committed = result.and_then(|value| self.persist().map(|_| value));
+        if committed.is_err() { self.state = old; }
+        committed
+    }
+
     fn persist(&self) -> Result<()> {
+        if self.staging { return Ok(()); }
         let mut snap = self.state.clone();
         let cur = now_secs();
         if cur > snap.max_trusted_utc_secs {
@@ -327,7 +393,10 @@ impl AurumEngine {
         let json_bytes = serde_json::to_vec(&snap)?;
         let sealed = aes_gcm_seal(&self.storage_key, &json_bytes)?;
         let tmp = self.state_path.with_extension("tmp");
-        fs::write(&tmp, &sealed)?;
+        use std::io::Write;
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(&sealed)?;
+        file.sync_all()?;
         fs::rename(&tmp, &self.state_path)?;
         Ok(())
     }
@@ -391,7 +460,12 @@ impl AurumEngine {
             }
             None => hex_lower(&random_bytes::<16>()?),
         };
-        let rel_id = format!("rel_{}", hex_lower(&random_bytes::<12>()?));
+        // Both peers must address the same relationship in call and handoff signaling.
+        // This is a public identifier, independent of session keys and the safety number.
+        let mut participants = [self.state.v_id.as_str(), peer_vid];
+        participants.sort_unstable();
+        let scope = serde_json::to_vec(&("aurum/relationship/v1", &domain_id, participants))?;
+        let rel_id = format!("rel_{}", hex_lower(&sha256_bytes(&scope)[..16]));
         let safety = compute_safety_number(
             &self.state.ed25519_b64,
             &self.state.curve25519_b64,
@@ -439,17 +513,36 @@ impl AurumEngine {
         let Some(old) = self.state.binding.take() else {
             bail!("not currently bound");
         };
+        let (account, next) = crate::crypto::renew_invitation(&self.state.olm_account_pickle, &self.pickle_key)?;
+        self.state.olm_account_pickle = account;
+        self.state.published_otks = vec![next];
         self.state.retired_domains.insert(old.domain_id.clone());
+        self.state.outbox.clear();
+        self.state.received.clear();
+        self.state.read_sent.clear();
+        for status in self.state.delivery.values_mut() {
+            if status == "queued" || status == "relay_accepted" { *status = "cancelled".into(); }
+        }
         self.state.olm_session_id = None;
         self.state.olm_session_pickle = None;
         self.persist()?;
         Ok(json!({
             "unbound": true,
             "retired_domain": old.domain_id,
+            "retired_domains": self.state.retired_domains.iter().cloned().collect::<Vec<_>>(),
         }))
     }
 
     pub fn seal_olm_envelope(&mut self, kind: &str, plaintext: &str) -> Result<Value> {
+        self.seal_olm_envelope_with_attachment(kind, plaintext, None)
+    }
+
+    pub fn seal_olm_envelope_with_attachment(
+        &mut self,
+        kind: &str,
+        plaintext: &str,
+        attachment: Option<Value>,
+    ) -> Result<Value> {
         let binding = self
             .state
             .binding
@@ -463,19 +556,32 @@ impl AurumEngine {
             .ok_or_else(|| anyhow!("no active Olm session — bind with peer one-time key or receive PreKey first"))?
             .clone();
 
-        let payload_json = serde_json::to_vec(&json!({
+        let mut payload = json!({
             "kind": kind,
             "body": plaintext,
             "domain_id": binding.domain_id,
             "sender_vid": self.state.v_id,
             "timestamp": now_secs(),
-        }))?;
+        });
+        if let Some(att) = attachment.clone() {
+            if matches!(kind, "message_edit" | "message_recall" | "message_react") {
+                if let Some(obj) = att.as_object() {
+                    for (k, v) in obj {
+                        payload[k] = v.clone();
+                    }
+                }
+            } else {
+                payload["attachment"] = att;
+            }
+        }
+        let msg_id = format!("msg_{}", hex_lower(&random_bytes::<16>()?));
+        payload["msg_id"] = json!(msg_id);
+        let payload_json = serde_json::to_vec(&payload)?;
         let (updated_pickle, msg_type, ct_b64) =
             olm_encrypt(&spickle, &self.pickle_key, &payload_json)?;
         self.state.olm_session_pickle = Some(updated_pickle);
 
-        let msg_id = format!("msg_{}", hex_lower(&random_bytes::<8>()?));
-        if kind == "chat" {
+        if kind == "chat" || kind == "file" {
             self.state.messages.push(ChatMessage {
                 msg_id: msg_id.clone(),
                 direction: "out".to_string(),
@@ -487,6 +593,9 @@ impl AurumEngine {
                 recalled: false,
                 edited: false,
                 reply_to: None,
+                reactions: BTreeMap::new(),
+                attachment_domain: attachment.as_ref().map(|_| binding.domain_id.clone()),
+                attachment: attachment.clone(),
             });
         } else if kind == "letter" {
             let (subj, body) = plaintext.split_once("\n\n").unwrap_or(("私人书信", plaintext));
@@ -510,6 +619,8 @@ impl AurumEngine {
             "domain_id": binding.domain_id,
             "sender_vid": self.state.v_id,
             "sender_curve25519_b64": self.state.curve25519_b64,
+            "peer_vid": binding.peer_vid,
+            "relationship_id": binding.relationship_id,
             "olm_msg_type": msg_type,
             "ciphertext_b64": ct_b64,
         }))
@@ -578,6 +689,123 @@ impl AurumEngine {
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("msg_{}", hex_lower(&random_bytes::<8>().unwrap_or([0; 8]))));
 
+        if inner["domain_id"] != domain_id || inner["sender_vid"] != sender_vid ||
+            (inner.get("msg_id").is_some() && inner["msg_id"] != msg_id) {
+            bail!("ENVELOPE_IDENTITY_MISMATCH");
+        }
+        if kind == "session_ready" {
+            if inner["msg_id"] != msg_id || body != binding.relationship_id {
+                bail!("INVALID_SESSION_CONFIRMATION");
+            }
+            self.persist()?;
+            return Ok(json!({"kind":kind,"msg_id":msg_id}));
+        }
+        if kind == "delivery_receipt" || kind == "read_receipt" {
+            if inner.get("msg_id").is_none() { bail!("receipt requires authenticated ID"); }
+            if let Some(status) = self.state.delivery.get_mut(body) {
+                if status != "cancelled" && status != "read" {
+                    *status = if kind == "read_receipt" { "read" } else { "delivered" }.into();
+                }
+            }
+            self.persist()?;
+            return Ok(json!({"kind":kind,"msg_id":msg_id}));
+        }
+        if kind == "message_edit" {
+            let target = inner
+                .get("target_msg_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let new_text = inner
+                .get("new_text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if target.is_empty() || new_text.is_empty() {
+                bail!("message_edit requires target_msg_id and new_text");
+            }
+            let msg = self
+                .state
+                .messages
+                .iter_mut()
+                .find(|m| m.msg_id == target)
+                .ok_or_else(|| anyhow!("edit target not found: {target}"))?;
+            if msg.recalled {
+                bail!("recalled message cannot be edited");
+            }
+            msg.body = new_text.to_string();
+            msg.edited = true;
+            self.persist()?;
+            return Ok(json!({
+                "msg_id": target,
+                "kind": kind,
+                "sender_vid": sender_vid,
+                "body": new_text,
+                "protocol": PROTOCOL_OLM,
+                "edited": true,
+            }));
+        }
+
+        if kind == "message_recall" {
+            let target = inner
+                .get("target_msg_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if target.is_empty() {
+                bail!("message_recall requires target_msg_id");
+            }
+            let msg = self
+                .state
+                .messages
+                .iter_mut()
+                .find(|m| m.msg_id == target)
+                .ok_or_else(|| anyhow!("recall target not found: {target}"))?;
+            msg.body.clear();
+            msg.recalled = true;
+            self.persist()?;
+            return Ok(json!({
+                "msg_id": target,
+                "kind": kind,
+                "sender_vid": sender_vid,
+                "body": "",
+                "protocol": PROTOCOL_OLM,
+                "recalled": true,
+            }));
+        }
+
+        if kind == "message_react" {
+            let target = inner
+                .get("target_msg_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let emoji = inner
+                .get("emoji")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if target.is_empty() || emoji.is_empty() {
+                bail!("message_react requires target_msg_id and emoji");
+            }
+            let actor = inner
+                .get("actor_vid")
+                .and_then(|v| v.as_str())
+                .unwrap_or(sender_vid);
+            let msg = self
+                .state
+                .messages
+                .iter_mut()
+                .find(|m| m.msg_id == target)
+                .ok_or_else(|| anyhow!("react target not found: {target}"))?;
+            msg.reactions.insert(actor.to_string(), emoji.to_string());
+            self.persist()?;
+            return Ok(json!({
+                "msg_id": target,
+                "kind": kind,
+                "sender_vid": sender_vid,
+                "emoji": emoji,
+                "protocol": PROTOCOL_OLM,
+            }));
+        }
+
         if kind == "letter" {
             let (subj, text) = body.split_once("\n\n").unwrap_or(("私人书信", body));
             self.state.letters.push(PrivateLetter {
@@ -592,6 +820,7 @@ impl AurumEngine {
                 starred: false,
             });
         } else {
+            let att = inner.get("attachment").cloned();
             self.state.messages.push(ChatMessage {
                 msg_id: msg_id.clone(),
                 direction: "in".to_string(),
@@ -603,6 +832,9 @@ impl AurumEngine {
                 recalled: false,
                 edited: false,
                 reply_to: None,
+                reactions: BTreeMap::new(),
+                attachment_domain: att.as_ref().map(|_| binding.domain_id.clone()),
+                attachment: att,
             });
         }
         self.persist()?;
@@ -613,6 +845,7 @@ impl AurumEngine {
             "sender_vid": sender_vid,
             "body": body,
             "protocol": PROTOCOL_OLM,
+            "attachment": inner.get("attachment").cloned().unwrap_or(Value::Null),
         }))
     }
 
@@ -725,6 +958,9 @@ impl AurumEngine {
                 "olm_session_active": self.state.olm_session_id.is_some(),
             },
             "binding": binding_val,
+            "delivery": self.state.delivery,
+            "read_sent": self.state.read_sent,
+            "pending_count": self.state.outbox.len(),
             "devices": self.state.devices,
             "messages": self.state.messages,
             "letters": self.state.letters,
@@ -735,23 +971,86 @@ impl AurumEngine {
                 "quiet_mode": self.state.quiet_mode,
                 "read_receipts": self.state.read_receipts,
                 "theme": self.state.theme,
+                "quiet_hours": {
+                    "enabled": self.state.quiet_hours.enabled,
+                    "start": self.state.quiet_hours.start,
+                    "end": self.state.quiet_hours.end,
+                },
             }
         })
+    }
+
+    fn visible_attachment<'a>(&self, msg: &'a ChatMessage, binding: &PeerBinding) -> Option<&'a Value> {
+        if msg.recalled { return None; }
+        match msg.attachment_domain.as_ref() {
+            Some(id) if id != &binding.domain_id => return None,
+            // Legacy vaults have no domain tag. Do not guess after an unbind.
+            None if !self.state.retired_domains.is_empty() => return None,
+            _ => {}
+        }
+        if (msg.direction == "in" && msg.sender_vid == binding.peer_vid) ||
+            (msg.direction == "out" && msg.sender_vid == self.state.v_id) {
+            return msg.attachment.as_ref().filter(|a| a.is_object());
+        }
+        None
     }
 
     pub fn invoke(&mut self, op: &str, args: &Value) -> Result<Value> {
         match op {
             "core.snapshot" => Ok(self.snapshot()),
+            // The polling path must not copy history, attachment keys or private notes into Swift.
+            "delivery.media" => {
+                let b = self.state.binding.as_ref().ok_or_else(|| anyhow!("NOT_BOUND"))?;
+                let items = self.state.messages.iter().rev().filter_map(|m| {
+                    let a = self.visible_attachment(m, b)?;
+                    Some(json!({
+                        "id": m.msg_id, "outgoing": m.direction == "out", "timestamp": m.timestamp,
+                        "name": a["filename"], "mime": a["mime_type"], "size": a["size_bytes"],
+                        "caption": m.body, "favorite": m.starred
+                    }))
+                }).collect::<Vec<_>>();
+                Ok(json!({"relationship_id":b.relationship_id,"items":items}))
+            }
+            "delivery.attachment" => {
+                let b = self.state.binding.as_ref().ok_or_else(|| anyhow!("NOT_BOUND"))?;
+                let m = self.state.messages.iter().find(|m| args["msg_id"] == m.msg_id)
+                    .ok_or_else(|| anyhow!("UNKNOWN_MESSAGE"))?;
+                let a = self.visible_attachment(m, b).ok_or_else(|| anyhow!("ATTACHMENT_UNAVAILABLE"))?;
+                Ok(json!({"domain_id": b.domain_id, "relationship_id": b.relationship_id, "attachment": a}))
+            }
+            "delivery.status" => Ok(json!({
+                "binding": self.state.binding.as_ref().map(|b| json!({
+                    "domain_id": b.domain_id, "peer_vid": b.peer_vid,
+                    "relationship_id": b.relationship_id,
+                    "session_ready": self.state.olm_session_pickle.is_some(),
+                })),
+                "pending_count": self.state.outbox.len(),
+                "quiet_mode": self.state.quiet_mode,
+                "quiet_hours": self.state.quiet_hours,
+            })),
             "identity.bundle" => Ok(self.public_bundle()),
-            "binding.bind" => self.bind_unique(
-                args.get("peer_vid").and_then(|v| v.as_str()).unwrap_or(""),
-                args.get("peer_name").and_then(|v| v.as_str()).unwrap_or("Partner"),
-                args.get("peer_ed25519_b64").and_then(|v| v.as_str()).unwrap_or(""),
-                args.get("peer_curve25519_b64").and_then(|v| v.as_str()).unwrap_or(""),
-                args.get("peer_otk_b64").and_then(|v| v.as_str()),
-                args.get("domain_id").and_then(|v| v.as_str()),
-            ),
-            "binding.unbind" => self.unbind(),
+            "binding.bind" => self.transaction(|eng| {
+                let bound = eng.bind_unique(
+                    args.get("peer_vid").and_then(|v| v.as_str()).unwrap_or(""),
+                    args.get("peer_name").and_then(|v| v.as_str()).unwrap_or("Partner"),
+                    args.get("peer_ed25519_b64").and_then(|v| v.as_str()).unwrap_or(""),
+                    args.get("peer_curve25519_b64").and_then(|v| v.as_str()).unwrap_or(""),
+                    args.get("peer_otk_b64").and_then(|v| v.as_str()),
+                    args.get("domain_id").and_then(|v| v.as_str()),
+                )?;
+                // Only the invitation reader can originate a PreKey. Never fabricate
+                // a chat, a read receipt, or a message to a legacy invitation.
+                if args["bootstrap"].as_bool() == Some(true) {
+                    if args["domain_id"].is_string() || eng.state.olm_session_pickle.is_none() {
+                        bail!("INVALID_BOOTSTRAP_ROLE");
+                    }
+                    let relationship = eng.state.binding.as_ref().unwrap().relationship_id.clone();
+                    let control = eng.seal_olm_envelope("session_ready", &relationship)?;
+                    eng.state.outbox.push(control);
+                }
+                Ok(bound)
+            }),
+            "binding.unbind" => self.transaction(|eng| eng.unbind()),
             "domain.set_alias" => {
                 let alias = args.get("alias").and_then(|v| v.as_str()).unwrap_or("").trim();
                 if alias.is_empty() {
@@ -762,12 +1061,113 @@ impl AurumEngine {
                 self.persist()?;
                 Ok(json!({ "domain_alias": alias }))
             }
+            // Read only the selected pending ciphertext. Never send the whole queue to the UI.
+            "delivery.queued_blob" => {
+                let id = args["msg_id"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("INVALID_ID"))?;
+                let blob = self.state.outbox.iter()
+                    .find(|e| e["msg_id"] == id && e["upload"]["id"].is_string()
+                        && e["upload"]["id"] == args["attachment_id"])
+                    .and_then(|e| e["upload"]["cipher"].as_str());
+                Ok(json!({"cipher":blob}))
+            }
+            "delivery.file" => self.transaction(|eng| {
+                let mime = match args.get("media") {
+                    None => "application/octet-stream",
+                    Some(Value::String(kind)) if kind == "voice" => "audio/mp4",
+                    Some(Value::String(kind)) if kind == "video" => "video/mp4",
+                    _ => bail!("INVALID_MEDIA_KIND"),
+                };
+                let encoded = args["data_b64"].as_str().ok_or_else(|| anyhow!("MISSING_FILE"))?;
+                let filename = args["filename"].as_str().filter(|s| !s.is_empty() && s.len()<=255)
+                    .ok_or_else(|| anyhow!("INVALID_FILENAME"))?;
+                let caption = args["caption"].as_str().filter(|s| !s.is_empty()).unwrap_or(filename);
+                let backlog: usize = eng.state.outbox.iter()
+                    .filter_map(|e| e["upload"]["cipher"].as_str()).map(str::len).sum();
+                if encoded.is_empty() || encoded.len() > 20*1024*1024 || caption.len()>65536 ||
+                    eng.state.outbox.len() >= 1000 || backlog + encoded.len() > 32*1024*1024 {
+                    bail!("ATTACHMENT_OR_QUEUE_LIMIT");
+                }
+                let encrypted = eng.encrypt_attachment(encoded)?;
+                let bytes = B64.decode(encrypted["cipher_b64"].as_str().unwrap())?;
+                if bytes.len() > 15*1024*1024 { bail!("FILE_TOO_LARGE"); }
+                let att_id = format!("att_{}",hex_lower(&random_bytes::<16>()?));
+                let digest = hex_lower(&sha256_bytes(&bytes));
+                let meta = json!({
+                    "attachment_id":att_id, "filename":filename,
+                    "mime_type":mime,"size_bytes":encrypted["plaintext_bytes"],
+                    "file_key_b64":encrypted["file_key_b64"],"sha256":encrypted["sha256"],
+                    "cipher_sha256":digest
+                });
+                let mut envelope = eng.seal_olm_envelope_with_attachment("file",caption,Some(meta))?;
+                let id = envelope["msg_id"].as_str().unwrap().to_string();
+                envelope["upload"] = json!({"id":att_id,"cipher":encrypted["cipher_b64"],"digest":digest});
+                eng.state.delivery.insert(id.clone(),"queued".into());
+                eng.state.outbox.push(envelope);
+                Ok(json!({"msg_id":id,"attachment_id":att_id}))
+            }),
+            "delivery.enqueue" => self.transaction(|eng| {
+                let body = args["body"].as_str().unwrap_or("").trim();
+                let kind = args["kind"].as_str().unwrap_or("chat");
+                if !matches!(kind, "chat" | "letter" | "message_edit" | "message_recall" | "message_react") || (matches!(kind,"chat"|"letter") && body.is_empty()) || body.len() > 65536 {
+                    bail!("INVALID_MESSAGE");
+                }
+                if eng.state.outbox.len() >= 1000 { bail!("OUTBOX_FULL"); }
+                let envelope = eng.seal_olm_envelope_with_attachment(kind, body, args.get("attachment").cloned())?;
+                let id = envelope["msg_id"].as_str().unwrap().to_string();
+                if matches!(kind,"chat" | "letter" | "file") {
+                    eng.state.delivery.insert(id.clone(), "queued".into());
+                }
+                eng.state.outbox.push(envelope.clone());
+                Ok(envelope)
+            }),
+            "delivery.read" => self.transaction(|eng| {
+                let id = args["msg_id"].as_str().ok_or_else(|| anyhow!("INVALID_MESSAGE_ID"))?;
+                if !eng.state.read_receipts || !eng.state.received.contains_key(id) ||
+                    !eng.state.messages.iter().any(|m| m.msg_id == id && m.direction == "in") {
+                    bail!("READ_RECEIPT_DISABLED_OR_INVALID");
+                }
+                if eng.state.read_sent.insert(id.to_string()) {
+                    let receipt = eng.seal_olm_envelope("read_receipt",id)?;
+                    eng.state.outbox.push(receipt);
+                }
+                Ok(json!({"queued":true}))
+            }),
+            "delivery.pending" => Ok(json!({"envelopes":self.state.outbox.iter().take(32).collect::<Vec<_>>()})),
+            "delivery.accept" => self.transaction(|eng| {
+                let first = eng.state.outbox.first().ok_or_else(|| anyhow!("EMPTY_OUTBOX"))?;
+                if first["msg_id"] != args["msg_id"] { bail!("OUTBOX_ORDER"); }
+                if let Some(status) = eng.state.delivery.get_mut(first["msg_id"].as_str().unwrap()) {
+                    if status == "queued" { *status = "relay_accepted".into(); }
+                }
+                eng.state.outbox.remove(0);
+                Ok(json!({"accepted":true}))
+            }),
+            "delivery.receive" => {
+                let id = args["msg_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 128)
+                    .ok_or_else(|| anyhow!("INVALID_MESSAGE_ID"))?.to_string();
+                let digest = hex_lower(&sha256_bytes(&serde_json::to_vec(args)?));
+                if let Some(old) = self.state.received.get(&id) {
+                    if old != &digest { bail!("MESSAGE_ID_CONFLICT"); }
+                    return Ok(json!({"duplicate":true,"msg_id":id}));
+                }
+                self.transaction(|eng| {
+                    let opened = eng.open_olm_envelope(args)?;
+                    let kind = opened["kind"].as_str().unwrap_or("");
+                    if matches!(kind, "chat" | "file" | "letter") {
+                        let receipt = eng.seal_olm_envelope("delivery_receipt", &id)?;
+                        eng.state.outbox.push(receipt);
+                    }
+                    eng.state.received.insert(id.clone(), digest);
+                    Ok(json!({"received":true,"msg_id":id,"kind":kind}))
+                })
+            }
             "message.seal" => {
                 let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("chat");
                 let text = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
-                self.seal_olm_envelope(kind, text)
+                let att = args.get("attachment").cloned();
+                self.seal_olm_envelope_with_attachment(kind, text, att)
             }
-            "message.open" => self.open_olm_envelope(args),
+            "message.open" => self.transaction(|eng| eng.open_olm_envelope(args)),
             "message.local_send" => {
                 let text = args.get("body").and_then(|v| v.as_str()).unwrap_or("").trim();
                 if text.is_empty() {
@@ -785,10 +1185,127 @@ impl AurumEngine {
                     recalled: false,
                     edited: false,
                     reply_to: args.get("reply_to").and_then(|v| v.as_str()).map(ToString::to_string),
+                    reactions: BTreeMap::new(),
+                    attachment_domain: None,
+                    attachment: None,
                 };
                 self.state.messages.push(item.clone());
                 self.persist()?;
                 Ok(serde_json::to_value(item)?)
+            }
+            "message.edit" => {
+                let msg_id = args.get("msg_id").and_then(|v| v.as_str()).unwrap_or("");
+                let new_text = args
+                    .get("new_text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if msg_id.is_empty() || new_text.is_empty() {
+                    bail!("msg_id and non-empty new_text required");
+                }
+                let own_vid = self.state.v_id.clone();
+                let msg = self
+                    .state
+                    .messages
+                    .iter_mut()
+                    .find(|m| m.msg_id == msg_id)
+                    .ok_or_else(|| anyhow!("message not found: {msg_id}"))?;
+                if msg.sender_vid != own_vid {
+                    bail!("only your own sent message can be edited");
+                }
+                if msg.recalled {
+                    bail!("recalled message cannot be edited");
+                }
+                msg.body = new_text.to_string();
+                msg.edited = true;
+                let out = serde_json::to_value(msg.clone())?;
+                self.persist()?;
+                Ok(out)
+            }
+            "message.recall" => {
+                let msg_id = args.get("msg_id").and_then(|v| v.as_str()).unwrap_or("");
+                if msg_id.is_empty() {
+                    bail!("msg_id required");
+                }
+                let own_vid = self.state.v_id.clone();
+                let msg = self
+                    .state
+                    .messages
+                    .iter_mut()
+                    .find(|m| m.msg_id == msg_id)
+                    .ok_or_else(|| anyhow!("message not found: {msg_id}"))?;
+                if msg.sender_vid != own_vid {
+                    bail!("only your own sent message can be recalled");
+                }
+                msg.body.clear();
+                msg.recalled = true;
+                let out = json!({
+                    "msg_id": msg_id,
+                    "recalled": true,
+                    "recall_boundary_note": "撤回无法删除对方此前已保存或截图的内容",
+                });
+                self.persist()?;
+                Ok(out)
+            }
+            "message.favorite" => {
+                let msg_id = args.get("msg_id").and_then(|v| v.as_str()).unwrap_or("");
+                if msg_id.is_empty() {
+                    bail!("msg_id required");
+                }
+                let favorited = args
+                    .get("favorited")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let msg = self
+                    .state
+                    .messages
+                    .iter_mut()
+                    .find(|m| m.msg_id == msg_id)
+                    .ok_or_else(|| anyhow!("message not found: {msg_id}"))?;
+                msg.starred = favorited;
+                let out = serde_json::to_value(msg.clone())?;
+                self.persist()?;
+                Ok(out)
+            }
+            "message.react" => {
+                let msg_id = args.get("msg_id").and_then(|v| v.as_str()).unwrap_or("");
+                let emoji = args
+                    .get("emoji")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if msg_id.is_empty() || emoji.is_empty() {
+                    bail!("msg_id and emoji required");
+                }
+                let actor = self.state.v_id.clone();
+                let msg = self
+                    .state
+                    .messages
+                    .iter_mut()
+                    .find(|m| m.msg_id == msg_id)
+                    .ok_or_else(|| anyhow!("message not found: {msg_id}"))?;
+                msg.reactions
+                    .insert(actor, emoji.chars().take(12).collect());
+                let out = serde_json::to_value(msg.clone())?;
+                self.persist()?;
+                Ok(out)
+            }
+            "message.delete_local" => {
+                let msg_id = args.get("msg_id").and_then(|v| v.as_str()).unwrap_or("");
+                if msg_id.is_empty() {
+                    bail!("msg_id required");
+                }
+                let before = self.state.messages.len();
+                self.state.messages.retain(|m| m.msg_id != msg_id);
+                if self.state.messages.len() == before {
+                    bail!("message not found: {msg_id}");
+                }
+                self.persist()?;
+                Ok(json!({
+                    "deleted": true,
+                    "msg_id": msg_id,
+                    "scope": "local_device_only",
+                }))
             }
             "attachment.encrypt" => self.encrypt_attachment(
                 args.get("data_b64").and_then(|v| v.as_str()).unwrap_or(""),
@@ -841,12 +1358,49 @@ impl AurumEngine {
                     body: body.to_string(),
                     category: cat.to_string(),
                     created_at: now_secs(),
-                    starred: false,
+                    starred: args.get("star").and_then(|v| v.as_bool()).unwrap_or(false),
                     comments: Vec::new(),
                 };
                 self.state.memories.push(entry.clone());
                 self.persist()?;
                 Ok(serde_json::to_value(entry)?)
+            }
+            "memory.toggle_star" => {
+                let entry_id = args.get("entry_id").and_then(|v| v.as_str()).unwrap_or("");
+                if entry_id.is_empty() {
+                    bail!("entry_id required");
+                }
+                let entry = self
+                    .state
+                    .memories
+                    .iter_mut()
+                    .find(|m| m.entry_id == entry_id)
+                    .ok_or_else(|| anyhow!("memory not found: {entry_id}"))?;
+                entry.starred = !entry.starred;
+                let out = serde_json::to_value(entry.clone())?;
+                self.persist()?;
+                Ok(out)
+            }
+            "memory.comment" => {
+                let entry_id = args.get("entry_id").and_then(|v| v.as_str()).unwrap_or("");
+                let body = args
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if entry_id.is_empty() || body.is_empty() {
+                    bail!("entry_id and non-empty body required");
+                }
+                let entry = self
+                    .state
+                    .memories
+                    .iter_mut()
+                    .find(|m| m.entry_id == entry_id)
+                    .ok_or_else(|| anyhow!("memory not found: {entry_id}"))?;
+                entry.comments.push(body.to_string());
+                let out = serde_json::to_value(entry.clone())?;
+                self.persist()?;
+                Ok(out)
             }
             "memory.export" => Ok(json!({
                 "unrestricted_personal_export": true,
@@ -883,11 +1437,27 @@ impl AurumEngine {
                 if let Some(t) = args.get("theme").and_then(|v| v.as_str()) {
                     self.state.theme = t.to_string();
                 }
+                if let Some(qh) = args.get("quiet_hours") {
+                    if let Some(en) = qh.get("enabled").and_then(|v| v.as_bool()) {
+                        self.state.quiet_hours.enabled = en;
+                    }
+                    if let Some(st) = qh.get("start").and_then(|v| v.as_str()) {
+                        self.state.quiet_hours.start = st.chars().take(5).collect();
+                    }
+                    if let Some(ed) = qh.get("end").and_then(|v| v.as_str()) {
+                        self.state.quiet_hours.end = ed.chars().take(5).collect();
+                    }
+                }
                 self.persist()?;
                 Ok(json!({
                     "quiet_mode": self.state.quiet_mode,
                     "read_receipts": self.state.read_receipts,
                     "theme": self.state.theme,
+                    "quiet_hours": {
+                        "enabled": self.state.quiet_hours.enabled,
+                        "start": self.state.quiet_hours.start,
+                        "end": self.state.quiet_hours.end,
+                    },
                 }))
             }
             // ---- Chapter 6: Cross-OS Raw Matrix vodozemac 0.12 Olm Interop (VOS <-> macOS/iOS) ----

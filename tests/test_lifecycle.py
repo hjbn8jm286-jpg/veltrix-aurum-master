@@ -214,6 +214,10 @@ class RomanticaFeatureTests(RelayTestCase):
         self.b.sync()
         mid = [m for m in self.b.list_messages() if m.get("text") == "ping"][0]["msg_id"]
         self.assertIsNone(self.b.send_read_receipt(mid), "read receipts are off by default")
+        saved = self.a.update_quiet_prefs({"quiet_hours": {"enabled": True, "start": "22:00", "end": "07:30"}})
+        self.assertEqual(saved["quiet_hours"]["enabled"], True)
+        self.assertEqual(saved["quiet_hours"]["start"], "22:00")
+        self.assertEqual(saved["quiet_hours"]["end"], "07:30")
         self.b.update_quiet_prefs({"read_receipts_enabled": True})
         self.assertIsNotNone(self.b.send_read_receipt(mid))
         self.a.sync()

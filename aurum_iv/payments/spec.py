@@ -97,13 +97,22 @@ class PaymentReadinessEngine:
 
     @staticmethod
     def status_banner() -> Dict[str, Any]:
+        from .psp import licensed_channel_status
+
+        channel = licensed_channel_status()
+        notice = (
+            "Payment features are in Stage-1 simulation specification only. No real money transactions are enabled."
+            if not channel["licensed_psp_connected"]
+            else "持牌收银台已配置。款项由支付机构收取，AURUM 不经手、不保存卡号。未收到验签回调前不算已支付。"
+        )
         return {
-            "stage": "stage_1_spec_and_simulated_only",
-            "mode": PAYMENT_MODE_SIMULATED,
+            "stage": "stage_1_spec_and_simulated_only" if not channel["licensed_psp_connected"] else "stage_2_psp_checkout",
+            "mode": PAYMENT_MODE_SIMULATED if not channel["live_charges_enabled"] else "PSP_CHECKOUT",
             "live_payments_enabled": False,
-            "licensed_psp_connected": False,
+            "licensed_psp_connected": channel["licensed_psp_connected"],
+            "live_charges_enabled": channel["live_charges_enabled"],
             "vtx_ai_credits_as_fiat_forbidden": True,
-            "ui_notice": "Payment features are in Stage-1 simulation specification only. No real money transactions are enabled.",
+            "ui_notice": notice,
         }
 
     def register_relationship(self, relationship_id: str, vid_a: str, vid_b: str) -> None:

@@ -27,6 +27,151 @@ mod tests {
     }
 
     #[test]
+    fn test_session_bootstrap_and_pair_again() {
+        let a = temp_state("reader");
+        let b = temp_state("inviter");
+        let mut reader = AurumEngine::open(&a,"local-reader-pass","Reader","Mac").unwrap();
+        let mut inviter = AurumEngine::open(&b,"local-inviter-pass","Inviter","Pad").unwrap();
+        for _ in 0..2 {
+            let i = inviter.public_bundle();
+            let r = reader.public_bundle();
+            let response = reader.invoke("binding.bind",&json!({
+                "peer_vid":i["v_id"],"peer_ed25519_b64":i["ed25519_b64"],"peer_curve25519_b64":i["curve25519_b64"],
+                "peer_otk_b64":i["one_time_key"]["curve25519_b64"],"bootstrap":true
+            })).unwrap();
+            let mut args = json!({"peer_vid":r["v_id"],"peer_ed25519_b64":r["ed25519_b64"],
+                "peer_curve25519_b64":r["curve25519_b64"],"domain_id":response["domain_id"],"bootstrap":true});
+            assert!(inviter.invoke("binding.bind",&args).is_err());
+            args["bootstrap"] = json!(false);
+            inviter.invoke("binding.bind",&args).unwrap();
+            drop(reader);
+            reader = AurumEngine::open(&a,"local-reader-pass","Reader","Mac").unwrap();
+            let q = reader.invoke("delivery.pending",&json!({})).unwrap();
+            let control = &q["envelopes"][0];
+            assert_eq!(inviter.invoke("delivery.receive",control).unwrap()["kind"],"session_ready");
+            assert_eq!(inviter.invoke("delivery.receive",control).unwrap()["duplicate"],true);
+            assert_eq!(inviter.invoke("delivery.status",&json!({})).unwrap()["pending_count"],0);
+            assert_eq!(inviter.snapshot()["messages"].as_array().unwrap().len(),reader.snapshot()["messages"].as_array().unwrap().len());
+            let chat = inviter.invoke("delivery.enqueue",&json!({"body":"inviter goes first"})).unwrap();
+            assert_eq!(reader.invoke("delivery.receive",&chat).unwrap()["kind"],"chat");
+            reader.invoke("binding.unbind",&json!({})).unwrap();
+            inviter.invoke("binding.unbind",&json!({})).unwrap();
+            assert_ne!(i["one_time_key"],inviter.public_bundle()["one_time_key"]);
+        }
+        for path in [a,b] { fs::remove_file(path).unwrap(); }
+    }
+
+    #[test]
+    fn test_delivery_recovery_and_acks() {
+        let path_a = temp_state("alice");
+        let path_b = temp_state("bob");
+
+        let mut alice = AurumEngine::open(&path_a, "pass-alice-strong", "Alice", "MacBook").unwrap();
+        let mut bob = AurumEngine::open(&path_b, "pass-bob-strong", "Bob", "iPhone").unwrap();
+
+        let bundle_a = alice.public_bundle();
+        let bundle_b = bob.public_bundle();
+
+        // Alice binds to Bob using Bob's published Olm One-Time Key
+        let bind_a = alice
+            .bind_unique(
+                bundle_b["v_id"].as_str().unwrap(),
+                "Bob",
+                bundle_b["ed25519_b64"].as_str().unwrap(),
+                bundle_b["curve25519_b64"].as_str().unwrap(),
+                bundle_b["one_time_key"]["curve25519_b64"].as_str(),
+                None,
+            )
+            .unwrap();
+        let domain_id = bind_a["domain_id"].as_str().unwrap().to_string();
+
+        // Bob binds to Alice on the exact same AURUM DOMAIN
+        let bind_b = bob
+            .bind_unique(
+                bundle_a["v_id"].as_str().unwrap(),
+                "Alice",
+                bundle_a["ed25519_b64"].as_str().unwrap(),
+                bundle_a["curve25519_b64"].as_str().unwrap(),
+                None,
+                Some(&domain_id),
+            )
+            .unwrap();
+
+        assert_eq!(bind_a["safety_number"], bind_b["safety_number"]);
+        let rel = alice.snapshot()["binding"]["relationship_id"].clone();
+        assert!(rel.as_str().unwrap().starts_with("rel_"));
+        assert_eq!(rel, bob.snapshot()["binding"]["relationship_id"]);
+
+
+        let q = alice.invoke("delivery.enqueue",&json!({"body":"one"})).unwrap();
+        let id = q["msg_id"].as_str().unwrap();
+        let status = alice.invoke("delivery.status", &json!({})).unwrap();
+        assert_eq!(status["pending_count"], 1);
+        assert_eq!(status["binding"]["relationship_id"], rel);
+        assert_eq!(status.as_object().unwrap().len(), 4);
+        assert!(status.get("messages").is_none() && status.get("outbox").is_none());
+        let pending = json!("delivery.pending");
+        let wire = alice.invoke(pending.as_str().unwrap(),&json!({})).unwrap()["envelopes"][0].clone();
+        assert_eq!(wire["msg_id"],id);
+        assert!(wire.get("body").is_none());
+        drop(alice);
+        let mut alice = AurumEngine::open(&path_a,"pass-alice-strong","Alice","MacBook").unwrap();
+        assert_eq!(wire,alice.invoke("delivery.pending",&json!({})).unwrap()["envelopes"][0]);
+        let mut bad = wire.clone();
+        bad["msg_id"]=json!("wrong");
+        assert!(bob.invoke("delivery.receive",&bad).is_err());
+        assert_eq!(bob.snapshot()["messages"].as_array().unwrap().len(),0);
+        bob.invoke("delivery.receive",&wire).unwrap();
+        drop(bob);
+        let mut bob=AurumEngine::open(&path_b,"pass-bob-strong","Bob","iPhone").unwrap();
+        assert_eq!(bob.invoke("delivery.receive",&wire).unwrap()["duplicate"],true);
+        assert_eq!(bob.snapshot()["messages"].as_array().unwrap().len(),1);
+        let ack=bob.invoke("delivery.pending",&json!({})).unwrap()["envelopes"][0].clone();
+        assert!(alice.invoke("delivery.accept",&ack).is_err());
+        alice.invoke("delivery.accept",&wire).unwrap();
+        assert_eq!(alice.snapshot()["delivery"][id],"relay_accepted");
+        alice.invoke("delivery.receive",&ack).unwrap();
+        assert_eq!(alice.snapshot()["delivery"][id],"delivered");
+        assert_eq!(alice.snapshot()["pending_count"],0);
+        assert_eq!(alice.snapshot()["messages"].as_array().unwrap().len(),1);
+        assert!(bob.invoke("delivery.read",&q).is_err());
+        bob.invoke("delivery.accept",&ack).unwrap();
+        bob.invoke("settings.update",&json!({"read_receipts":true})).unwrap();
+        bob.invoke("delivery.read",&q).unwrap();
+        bob.invoke("delivery.read",&q).unwrap();
+        assert_eq!(bob.snapshot()["pending_count"],1);
+        let read=bob.invoke("delivery.pending",&json!({})).unwrap()["envelopes"][0].clone();
+        alice.invoke("delivery.receive",&read).unwrap();
+        assert_eq!(alice.snapshot()["delivery"][id],"read");
+        assert!(alice.invoke("delivery.file",&json!({"filename":"fixture","media":"unknown","data_b64":"dGVzdA=="})).is_err());
+        let file = alice.invoke("delivery.file",&json!({"filename":"fixture.m4a","media":"voice","data_b64":"dGVzdA=="})).unwrap();
+        drop(alice);
+        let mut alice=AurumEngine::open(&path_a,"pass-alice-strong","Alice","MacBook").unwrap();
+        let queued=alice.invoke("delivery.pending",&json!({})).unwrap()["envelopes"][0].clone();
+        let gallery = alice.invoke("delivery.media",&json!({})).unwrap();
+        assert_eq!(gallery["items"][0]["id"], file["msg_id"]);
+        assert!(!gallery.to_string().contains("file_key_b64"));
+        assert!(!gallery.to_string().contains("cipher"));
+        assert_eq!(alice.invoke("delivery.attachment",&file).unwrap()["attachment"]["mime_type"],"audio/mp4");
+        assert_eq!(queued["msg_id"],file["msg_id"]);
+        assert!(queued["upload"]["cipher"].is_string());
+        assert!(queued["upload"].get("file_key_b64").is_none());
+        assert!(!queued.to_string().contains("audio/mp4"));
+        assert_eq!(alice.invoke("delivery.queued_blob",&file).unwrap()["cipher"],queued["upload"]["cipher"]);
+        assert!(alice.invoke("delivery.queued_blob",&json!({"msg_id":file["msg_id"],"attachment_id":"other"})).unwrap()["cipher"].is_null());
+        alice.invoke("delivery.accept",&file).unwrap();
+        assert!(alice.invoke("delivery.queued_blob",&file).unwrap()["cipher"].is_null());
+        alice.invoke("delivery.enqueue",&json!({"body":"two"})).unwrap();
+        alice.invoke("binding.unbind",&json!({})).unwrap();
+        assert!(alice.invoke("delivery.media",&json!({})).is_err());
+        assert!(alice.invoke("delivery.attachment",&file).is_err());
+        assert_eq!(alice.snapshot()["pending_count"],0);
+        assert!(alice.invoke("delivery.enqueue",&json!({"body":"three"})).is_err());
+        fs::remove_file(path_a).unwrap();
+        fs::remove_file(path_b).unwrap();
+    }
+
+    #[test]
     fn test_dual_engine_vodozemac_olm_e2ee_and_persistence() {
         let path_a = temp_state("alice");
         let path_b = temp_state("bob");
@@ -126,7 +271,7 @@ mod tests {
             let ver_ptr = aurum_core_version();
             let ver = CStr::from_ptr(ver_ptr).to_str().unwrap().to_string();
             aurum_string_free(ver_ptr);
-            assert_eq!(ver, "0.7.0-unificatio");
+            assert_eq!(ver, "0.8.0-confluentia");
 
             let c_path = CString::new(p.to_str().unwrap()).unwrap();
             let c_pw = CString::new("ffi-passphrase").unwrap();
@@ -357,5 +502,65 @@ mod tests {
 
         let _ = fs::remove_file(p_a);
         let _ = fs::remove_file(p_b);
+    }
+
+    #[test]
+    fn test_local_chat_and_memory_ops_for_zero_python() {
+        let path = temp_state("local-ops");
+        let mut eng = AurumEngine::open(&path, "local-ops-pass", "Iris", "Mac").unwrap();
+        let sent = eng
+            .invoke("message.local_send", &json!({"body": "hello local"}))
+            .unwrap();
+        let msg_id = sent["msg_id"].as_str().unwrap().to_string();
+
+        let edited = eng
+            .invoke("message.edit", &json!({"msg_id": msg_id, "new_text": "hello edited"}))
+            .unwrap();
+        assert_eq!(edited["body"], "hello edited");
+        assert_eq!(edited["edited"], true);
+
+        let fav = eng
+            .invoke("message.favorite", &json!({"msg_id": msg_id, "favorited": true}))
+            .unwrap();
+        assert_eq!(fav["starred"], true);
+
+        let reacted = eng
+            .invoke("message.react", &json!({"msg_id": msg_id, "emoji": "💛"}))
+            .unwrap();
+        assert!(reacted["reactions"].as_object().unwrap().values().any(|v| v == "💛"));
+
+        let recalled = eng.invoke("message.recall", &json!({"msg_id": msg_id})).unwrap();
+        assert_eq!(recalled["recalled"], true);
+        assert!(eng
+            .invoke("message.edit", &json!({"msg_id": msg_id, "new_text": "nope"}))
+            .is_err());
+
+        let mem = eng
+            .invoke(
+                "memory.publish",
+                &json!({"title": "Day", "body": "story", "star": true}),
+            )
+            .unwrap();
+        let entry_id = mem["entry_id"].as_str().unwrap().to_string();
+        assert_eq!(mem["starred"], true);
+        let toggled = eng
+            .invoke("memory.toggle_star", &json!({"entry_id": entry_id}))
+            .unwrap();
+        assert_eq!(toggled["starred"], false);
+        let commented = eng
+            .invoke(
+                "memory.comment",
+                &json!({"entry_id": entry_id, "body": "note"}),
+            )
+            .unwrap();
+        assert_eq!(commented["comments"].as_array().unwrap().len(), 1);
+
+        let deleted = eng
+            .invoke("message.delete_local", &json!({"msg_id": msg_id}))
+            .unwrap();
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(eng.snapshot()["messages"].as_array().unwrap().len(), 0);
+
+        let _ = fs::remove_file(path);
     }
 }

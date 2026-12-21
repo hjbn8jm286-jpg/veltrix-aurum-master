@@ -8,6 +8,28 @@ enum AurumTheme {
     static let ink = Color(red: 0.11, green: 0.11, blue: 0.13)
 }
 
+/// Aligned with macOS 0.8.7-confluentia sync upgrade.
+public enum AurumIOSProductInfo {
+    public static let shortVersion = "0.8.7"
+    public static let buildNumber = "87"
+    public static let releaseName = "0.8.7-confluentia"
+    public static let codeName = "CONFLUENTIA"
+}
+
+public enum AurumIOSProductMode: String, CaseIterable, Identifiable, Sendable {
+    case vita
+    case opera
+
+    public var id: String { rawValue }
+    public var enTitle: String { rawValue.uppercased() }
+    public var zhTitle: String { self == .vita ? "私人生活空间" : "专业工作空间" }
+    public var tagline: String {
+        self == .vita
+            ? "唯一一对一私人绑定 · Chat / Letters / Memory / Me"
+            : "专业双边协作 · Work / Docs / Tasks / Meet / Me · 与 VITA 分 vault"
+    }
+}
+
 /// Strict 4-tab primary navigation (Chapter 4.2: Chat · Letters · Memory · Me).
 public enum AurumTab: String, CaseIterable, Identifiable {
     case chat = "Chat"

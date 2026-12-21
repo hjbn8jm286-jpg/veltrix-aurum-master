@@ -31,7 +31,7 @@ class AeternumPolicyUnitTests(unittest.TestCase):
     def test_version_is_aeternum(self):
         # Lineage: aeternum-0.3 -> confluence-0.4 -> master-0.5 -> nativitas-0.6 -> unificatio-0.7 retains Aeternum Olm-default policy.
         self.assertTrue(
-            any(tag in VERSION for tag in ("aeternum", "confluence", "master", "nativitas", "unificatio")),
+            any(tag in VERSION for tag in ("aeternum", "confluence", "master", "nativitas", "unificatio", "confluentia")),
             f"unexpected VERSION={VERSION}",
         )
 

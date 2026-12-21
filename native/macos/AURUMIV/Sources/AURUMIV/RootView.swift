@@ -1,8 +1,7 @@
 import AURUMCore
 import SwiftUI
 
-/// Native macOS NavigationSplitView shell hosting strictly 4 primary tabs:
-/// Chat · Letters · Memory · Me.
+/// Root shell: mode chooser → VITA (4 tabs) or OPERA workspace.
 struct RootView: View {
     @EnvironmentObject private var store: AurumAppStore
     @Environment(\.colorScheme) private var scheme
@@ -11,16 +10,14 @@ struct RootView: View {
         ZStack {
             if store.isLocked {
                 lockOverlay
+            } else if store.needsModeChooser || store.productMode == nil {
+                ModeChooserView()
             } else if store.isBooting {
                 bootingView
+            } else if store.productMode == .opera {
+                OperaWorkspaceView()
             } else {
-                NavigationSplitView {
-                    sidebar
-                        .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 260)
-                } detail: {
-                    detailStage
-                }
-                .tint(AurumColors.accent(for: scheme))
+                vitaShell
             }
 
             if let banner = store.statusBanner {
@@ -47,10 +44,20 @@ struct RootView: View {
         }
     }
 
+    private var vitaShell: some View {
+        NavigationSplitView {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 260)
+        } detail: {
+            detailStage
+        }
+        .tint(AurumColors.accent(for: scheme))
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("AURUM IV")
+                Text("AURUM · VITA")
                     .font(.system(.title3, design: .serif).weight(.semibold))
                     .tracking(2.5)
                     .foregroundStyle(AurumColors.accent(for: scheme))
@@ -92,6 +99,13 @@ struct RootView: View {
                     .lineLimit(1)
                 Spacer()
                 Button {
+                    store.returnToModeChooser()
+                } label: {
+                    Image(systemName: "rectangle.2.swap")
+                }
+                .buttonStyle(.borderless)
+                .help("返回 VITA / OPERA 模式选择")
+                Button {
                     let next: AurumAppearanceMode = (store.appearanceMode == .dark) ? .light : .dark
                     store.appearanceMode = next
                     Task { await store.updatePrefs(mode: next.rawValue) }
@@ -122,11 +136,13 @@ struct RootView: View {
 
     private var bootingView: some View {
         VStack(spacing: 14) {
-            Text("AURUM IV")
+            Text(store.productMode == .opera ? "AURUM · OPERA" : "AURUM · VITA")
                 .font(.system(.largeTitle, design: .serif).weight(.semibold))
                 .tracking(4)
                 .foregroundStyle(AurumColors.accent(for: scheme))
-            Text("Among billions, one connection.")
+            Text(store.productMode == .opera
+                 ? "Professional bilateral encrypted workspace."
+                 : "Among billions, one connection.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             ProgressView("正在初始化端到端加密核心…")
@@ -143,7 +159,9 @@ struct RootView: View {
                 .foregroundStyle(AurumColors.accent(for: scheme))
             Text("AURUM IV 已锁定")
                 .font(.title2.weight(.semibold))
-            Text("请使用触控 ID 或 macOS 密码解锁私人通信空间")
+            Text(store.productMode == .opera
+                 ? "请验证身份以解锁专业工作空间"
+                 : "请使用触控 ID 或 macOS 密码解锁私人通信空间")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Button("验证身份并解锁") {

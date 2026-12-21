@@ -30,7 +30,9 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-ROOT = Path("/Users/dangzihao/Veltrix-AURUM-Master")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import aurum_release as release
 IOS_SRC = ROOT / "native/ios/AURUMIV/Sources/AURUMIV"
 XC_DIR = ROOT / "native/xcframework/AurumCoreFFI.xcframework"
 IOS_LIB = XC_DIR / "ios-arm64/libaurum_core.a"
@@ -40,7 +42,7 @@ PROFILE = Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles/
 SIGN_ID = "64A4DE5A5738ECDC6488CC63A556ABEAA2A8DA29"
 BUNDLE_ID = "com.veltrix.aurumiv"
 IPAD_UDID = "00008132-001248823E45401C"
-APP_OUT = ROOT / "dist/AURUMIV-iPadOS.app"
+APP_OUT = ROOT / "dist/candidates" / f"{release.SHORT}-{release.BUILD_NUMBER}" / "physical" / "AURUMIV-iPadOS.app"
 REPORT_OUT = ROOT / "reports/physical-ipad-mac-acceptance.json"
 
 
@@ -52,7 +54,9 @@ def get_lan_ip() -> str:
     raise RuntimeError("Could not determine Mac LAN IP")
 
 
-def build_and_sign_ipad_app() -> None:
+def build_and_sign_ipad_app(*, unsigned_output: Path | None = None) -> None:
+    release.verify()
+    destination = APP_OUT if unsigned_output is None else unsigned_output
     print("[1/4] Compiling native ARM64 iPadOS binary (statically linked to Rust AurumCoreFFI ios-arm64)...")
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
     swift_files = sorted(str(p) for p in IOS_SRC.glob("*.swift"))
@@ -75,10 +79,10 @@ struct AURUMIVPhysicalApp: App {
         encoding="utf-8",
     )
 
-    if APP_OUT.exists():
-        shutil.rmtree(APP_OUT)
-    APP_OUT.mkdir(parents=True, exist_ok=True)
-    bin_path = APP_OUT / "AURUMIV"
+    if unsigned_output is None and destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True, exist_ok=False)
+    bin_path = destination / "AURUMIV"
 
     cmd = [
         "xcrun", "--sdk", "iphoneos", "swiftc",
@@ -95,6 +99,11 @@ struct AURUMIVPhysicalApp: App {
         "-framework", "CryptoKit",
         "-framework", "Network",
         "-framework", "AVFoundation",
+        "-framework", "ReplayKit",
+        "-framework", "VideoToolbox",
+        "-framework", "CoreImage",
+        "-framework", "CoreMedia",
+        "-framework", "CoreVideo",
         "-L", str(IOS_LIB.parent),
         "-laurum_core",
         "-o", str(bin_path),
@@ -117,21 +126,27 @@ struct AURUMIVPhysicalApp: App {
         "CFBundleName": "AURUM IV",
         "CFBundleDisplayName": "AURUM IV",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.8.0",
-        "CFBundleVersion": "80",
+        "CFBundleShortVersionString": release.SHORT,
+        "CFBundleVersion": release.BUILD_NUMBER,
         "LSRequiresIPhoneOS": True,
+        "UIBackgroundModes": ["fetch"],
+        "BGTaskSchedulerPermittedIdentifiers": ["com.veltrix.aurumiv.refresh"],
         "MinimumOSVersion": "16.0",
         "UIDeviceFamily": [1, 2],
         "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": True},
         "UILaunchScreen": {},
         "NSLocalNetworkUsageDescription": "AURUM IV connects directly over local network to your bound partner device for end-to-end encrypted sync and private calls.",
-        "NSCameraUsageDescription": "AURUM IV uses the camera for 1:1 private encrypted video calls.",
-        "NSMicrophoneUsageDescription": "AURUM IV uses the microphone for 1:1 private encrypted voice calls.",
+        "NSCameraUsageDescription": "仅在你主动拍摄短视频或发起私人视频通话时使用相机。",
+        "NSMicrophoneUsageDescription": "仅在你主动录制语音消息、拍摄短视频或发起私人通话时使用麦克风。",
         "NSFaceIDUsageDescription": "AURUM IV uses Face ID / Touch ID to unlock your private vault.",
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True, "NSAllowsArbitraryLoads": True},
     }
-    with open(APP_OUT / "Info.plist", "wb") as f:
+    with open(destination / "Info.plist", "wb") as f:
         plistlib.dump(info, f)
+
+    if unsigned_output is not None:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return
 
     shutil.copy(PROFILE, APP_OUT / "embedded.mobileprovision")
 
@@ -334,19 +349,25 @@ def main() -> int:
         "AURUM_ACCEPTANCE_UDP_HOST": lan_ip,
         "AURUM_ACCEPTANCE_UDP_PORT": str(udp_port),
     })
+    child_env = os.environ.copy()
+    child_env["DEVICECTL_CHILD_AURUM_ACCEPTANCE_PEER"] = f"http://{lan_ip}:{http_port}"
+    child_env["DEVICECTL_CHILD_AURUM_ACCEPTANCE_UDP_HOST"] = lan_ip
+    child_env["DEVICECTL_CHILD_AURUM_ACCEPTANCE_UDP_PORT"] = str(udp_port)
     launch_proc = subprocess.Popen(
         [
             "xcrun", "devicectl", "device", "process", "launch",
             "--device", IPAD_UDID,
             "--terminate-existing",
+            "--console",
             "-e", env_json,
             BUNDLE_ID,
         ],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env=child_env,
     )
 
     try:
-        ok = done_ev.wait(timeout=45)
+        ok = done_ev.wait(timeout=120)
         launch_out = ""
         try:
             launch_out = launch_proc.communicate(timeout=5)[0]

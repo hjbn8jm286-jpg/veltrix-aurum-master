@@ -1,0 +1,145 @@
+import Foundation
+import XCTest
+@testable import AURUMCore
+
+final class DeliveryTests: XCTestCase {
+    @MainActor
+    func testDeliveryEndpoints() async throws {
+        for bad in ["http://192.0.2.1","http://localhost.example.org","https://a:b@relay.test","https://relay.test/?token=test","https://relay.test/other","file:///tmp/file"] {
+            XCTAssertNil(AurumZeroPythonRelay.normalized(bad))
+        }
+        XCTAssertEqual(AurumZeroPythonRelay.normalized("https://example.org/"), "https://example.org")
+    }
+
+    @MainActor
+    func testMailboxPrivacyPolicy() throws {
+        typealias Relay = AurumZeroPythonRelay
+        let incoming: [String:Any] = ["kind":"chat","received":true]
+        XCTAssertTrue(Relay.isNewContent(incoming))
+        XCTAssertFalse(Relay.isNewContent(["kind":"file","received":true,"duplicate":true]))
+        XCTAssertFalse(Relay.isNewContent(["kind":"delivery_receipt","received":true]))
+        XCTAssertFalse(Relay.isNewContent(["kind":"read_receipt","received":true]))
+        let midnight = Date(timeIntervalSince1970:0)
+        var cal = Calendar(identifier:.gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT:0)!
+        var prefs: [String:Any] = ["quiet_mode":false,"quiet_hours":["enabled":true,"start":"22:00","end":"08:00"]]
+        XCTAssertFalse(Relay.allowsNotice(prefs,at:midnight,calendar:cal))
+        let morning = midnight.addingTimeInterval(8*3600)
+        XCTAssertTrue(Relay.allowsNotice(prefs,at:morning,calendar:cal))
+        prefs["quiet_mode"] = true
+        XCTAssertFalse(Relay.allowsNotice(prefs,at:morning,calendar:cal))
+        prefs["quiet_mode"] = false
+        prefs["quiet_hours"] = ["enabled":true,"start":"10:00","end":"10:00"]
+        XCTAssertFalse(Relay.allowsNotice(prefs,at:morning,calendar:cal))
+        XCTAssertFalse(Relay.allowsNotice([:],at:morning))
+        XCTAssertEqual((0...6).map { Relay.delay($0) },[3,6,12,24,48,60,60])
+    }
+
+    @MainActor
+    func testOrdinaryChat() async throws {
+        guard let endpoint = ProcessInfo.processInfo.environment["AURUM_TEST_RELAY"], endpoint.hasPrefix("http://127.0.0.1:") else {
+            throw XCTSkip("Run scripts/test_delivery.py to create a loopback relay.")
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let seed = UUID().uuidString
+        func boot(_ label:String) async -> AurumAppStore {
+            let dir = folder.appendingPathComponent(label)
+            let store = AurumAppStore(ipc:CoreIPCClient(coreRoot:dir),dataDirectory:dir)
+            // Use ephemeral per-device credentials in CI, never a person's Keychain.
+            store.nativeRelay = AurumZeroPythonRelay(credentials:{ _ in seed + "-" + label + "-test-only" })
+            await store.boot(passphraseOverride:seed+label, displayName:label, relayURL:"",
+                             preferZeroPython:true, productModeOverride:.vita)
+            XCTAssertNil(store.errorMessage)
+            return store
+        }
+        var a = await boot("a")
+        let b = await boot("b")
+        defer { a.shutdown(); b.shutdown() }
+        let unpaired = await a.sendTextMessage("unpaired")
+        XCTAssertFalse(unpaired)
+        XCTAssertTrue(a.messages.isEmpty)
+        let invitation = await b.exportOwnIdentityBundleJSON()
+        await a.bindWithPeerIdentityBundleJSON(try XCTUnwrap(invitation))
+        let response = await a.exportOwnIdentityBundleJSON()
+        await b.bindWithPeerIdentityBundleJSON(try XCTUnwrap(response))
+        XCTAssertTrue(a.isBound && b.isBound)
+        XCTAssertEqual(a.safetyNumber,b.safetyNumber)
+        let text = "AURUM-test-你好-🔒"
+        let sent = await a.sendTextMessage(text)
+        XCTAssertTrue(sent)
+        let id = try XCTUnwrap(a.messages.last?.msgId)
+        XCTAssertEqual(a.messages.last?.deliveryState,"queued")
+        a.shutdown()
+        a = await boot("a")
+        XCTAssertEqual(a.messages.last?.msgId,id)
+        a.nativeRelay.configure(endpoint,save:false)
+        b.nativeRelay.configure(endpoint,save:false)
+        func exchange(_ predicate: () -> Bool) async throws {
+            for _ in 0..<90 {
+                await a.nativeRelay.sync()
+                await b.nativeRelay.sync()
+                if predicate() { return }
+                try await Task.sleep(nanoseconds:100_000_000)
+            }
+            XCTFail("delivery timeout: \(a.nativeRelay.status) / \(b.nativeRelay.status)")
+        }
+        try await exchange { a.messages.last?.deliveryState == "delivered" }
+        XCTAssertEqual(b.messages.count,1)
+        XCTAssertEqual(b.messages.first?.text,text)
+        XCTAssertFalse(b.diagnosticsJSON.contains("AURUM-test-"))
+        XCTAssertNotNil(b.nativeRelay.lastSuccess)
+        XCTAssertEqual(b.messages.first?.msgId,id)
+        XCTAssertTrue(b.readSent.isEmpty)
+        b.nativeRelay.read(id)
+        XCTAssertFalse(b.readSent.contains(id))
+        await b.updatePrefs(readReceipts:true)
+        b.nativeRelay.read(id)
+        try await exchange { a.messages.last?.deliveryState == "read" }
+        b.nativeRelay.networkChanged(false)
+        let reply = await b.sendTextMessage("AURUM-return")
+        XCTAssertTrue(reply)
+        await b.nativeRelay.sync()
+        XCTAssertEqual(b.messages.last?.deliveryState,"queued")
+        b.nativeRelay.networkChanged(true)
+        // Automatic drain after connectivity is restored, without manual sync on the sender.
+        for _ in 0..<60 {
+            if b.messages.last?.deliveryState != "queued" { break }
+            try await Task.sleep(nanoseconds:50_000_000)
+        }
+        XCTAssertNotEqual(b.messages.last?.deliveryState,"queued")
+        try await exchange { b.messages.last?.deliveryState == "delivered" }
+        XCTAssertEqual(a.messages.last?.text,"AURUM-return")
+        await a.sendLetter(title:"note",body:"AURUM-private-letter")
+        try await exchange { b.letters.count == 1 }
+        XCTAssertEqual(a.messages.count,2)
+        XCTAssertEqual(b.messages.count,2)
+        XCTAssertTrue(a.nativeRelay.registered && b.nativeRelay.registered)
+
+        // The original file becomes unavailable before a retry. Only sealed bytes may be reused.
+        a.nativeRelay.configure("",save:false)
+        let file = folder.appendingPathComponent("AURUM-private-fixture.bin")
+        let payload = Data("AURUM-test-secret-attachment".utf8) + Data((0...255).map { UInt8($0) })
+        try payload.write(to:file)
+        await a.sendFileAttachment(url:file)
+        let fileId = try XCTUnwrap(a.messages.last?.msgId)
+        XCTAssertEqual(a.messages.last?.deliveryState,"queued")
+        try FileManager.default.removeItem(at:file)
+        a.shutdown()
+        a = await boot("a")
+        XCTAssertEqual(a.messages.last?.msgId,fileId)
+        a.nativeRelay.configure(endpoint,save:false)
+        try await exchange { a.messages.last?.deliveryState == "delivered" }
+        XCTAssertEqual(b.messages.filter { $0.msgId == fileId }.count,1)
+        let saved = await b.downloadAttachment(msgId:fileId,outputDir:folder)
+        XCTAssertEqual(saved,file)
+        XCTAssertFalse(b.diagnosticsJSON.contains("file_key_b64"))
+        XCTAssertFalse(b.diagnosticsJSON.contains("AURUM-private-fixture"))
+        XCTAssertEqual(try Data(contentsOf:file),payload)
+        let existing = Data("do not overwrite".utf8)
+        try existing.write(to:file)
+        let again = await b.downloadAttachment(msgId:fileId,outputDir:folder)
+        XCTAssertNil(again)
+        XCTAssertEqual(try Data(contentsOf:file),existing)
+    }
+}

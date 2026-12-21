@@ -13,6 +13,7 @@ struct ChatView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openWindow) private var openWindow
 
+    @State private var sending = false
     @State private var draftText: String = ""
     @State private var searchText: String = ""
     @State private var isDropTargeted: Bool = false
@@ -21,9 +22,14 @@ struct ChatView: View {
     @State private var previewMediaURL: URL?
 
     private var filteredMessages: [AurumMessage] {
+        // Hide legacy chat-embedded call offers from the transcript UI.
+        let visible = store.messages.filter { m in
+            guard let t = m.text else { return true }
+            return !t.hasPrefix(AurumCallMediaBridge.callSignalPrefix)
+        }
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.messages }
-        return store.messages.filter { m in
+        guard !q.isEmpty else { return visible }
+        return visible.filter { m in
             let hay = [m.text, m.caption, m.attachment?.filename].compactMap { $0 }.joined(separator: " ").lowercased()
             return hay.contains(q)
         }
@@ -36,6 +42,9 @@ struct ChatView: View {
             } else {
                 unboundWelcomeCard
             }
+        }
+        .safeAreaInset(edge:.top) {
+            if store.zeroPythonMode { DeliveryBar(relay:store.nativeRelay) }
         }
         .background(AurumColors.canvas(for: scheme))
         .navigationTitle(store.isBound ? store.peerDisplayName : "Chat · 聊天")
@@ -202,7 +211,11 @@ struct ChatView: View {
                         .font(.title3)
                 }
                 .buttonStyle(.bordered)
-                .help("选择原画图片、视频、语音或文件（支持加密分片断点续传）")
+                .help("选择原始文件发送")
+                if store.zeroPythonMode {
+                    ClipComposerButton(relay:store.nativeRelay)
+                        .disabled(store.rtcSession?.active == true)
+                }
 
                 TextField("输入端到端加密消息…（⌘↩ 发送）", text: $draftText, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
@@ -249,7 +262,11 @@ struct ChatView: View {
                             Image(systemName: attachmentIcon(att.mimeType))
                                 .foregroundStyle(AurumColors.accent(for: scheme))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(att.filename ?? "加密附件").font(.callout.weight(.medium))
+                                if store.zeroPythonMode && ["audio/mp4","video/mp4"].contains(att.mimeType ?? "") {
+                                    Text(msg.text ?? "加密媒体").font(.callout.weight(.medium))
+                                } else {
+                                    Text(att.filename ?? "加密附件").font(.callout.weight(.medium))
+                                }
                                 if let sz = att.sizeBytes {
                                     Text(ByteCountFormatter.string(fromByteCount: Int64(sz), countStyle: .file))
                                         .font(.caption2)
@@ -257,15 +274,20 @@ struct ChatView: View {
                                 }
                             }
                             Spacer(minLength: 8)
-                            Button("预览") {
-                                Task {
-                                    if let url = await store.downloadAttachment(msgId: msg.msgId) {
-                                        previewMediaURL = url
+                            if store.zeroPythonMode && ["audio/mp4","video/mp4"].contains(att.mimeType ?? "") {
+                                ClipMessageButton(relay:store.nativeRelay,id:msg.msgId,mime:att.mimeType)
+                                    .buttonStyle(.bordered)
+                            } else {
+                                Button("预览") {
+                                    Task {
+                                        if let url = await store.downloadAttachment(msgId: msg.msgId) {
+                                            previewMediaURL = url
+                                        }
                                     }
                                 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                         }
                         if let cap = msg.caption, !cap.isEmpty {
                             Text(cap).font(.body)
@@ -342,6 +364,9 @@ struct ChatView: View {
                         Text(reactions.values.joined(separator: " ")).font(.caption2)
                     }
                     Text(shortTime(msg.createdAt)).font(.caption2).foregroundStyle(.secondary)
+                    if !isOut, store.zeroPythonMode, store.quietPrefs.readReceiptsEnabled, !store.readSent.contains(msg.msgId) {
+                        Button("发送已读回执") { store.nativeRelay.read(msg.msgId) }.font(.caption2)
+                    }
                     if isOut, let ds = msg.deliveryState {
                         Text(deliveryLabel(ds)).font(.caption2).foregroundStyle(.secondary)
                     }
@@ -354,8 +379,12 @@ struct ChatView: View {
 
     private func sendDraft() {
         let text = draftText
-        draftText = ""
-        Task { await store.sendTextMessage(text) }
+        guard !sending else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            if await store.sendTextMessage(text), draftText == text { draftText = "" }
+        }
     }
 
     private func pickAndSendFile() {
@@ -391,6 +420,9 @@ struct ChatView: View {
 
     private func deliveryLabel(_ raw: String) -> String {
         switch raw {
+        case "local": return "仅本机"
+        case "queued": return "等待发送"
+        case "cancelled": return "已停止投递"
         case "sent": return "已发送"
         case "relay_accepted": return "服务器已接收"
         case "delivered": return "对方设备已收到"
@@ -576,7 +608,7 @@ private struct SimulatedPaymentSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("私人红包与共同账本（Stage-1 模拟测试）", systemImage: "gift")
+                Label(aurumText(store.language, "私人红包与共同账本（模拟测试）", "Private gift and shared ledger (simulation)"), systemImage: "gift")
                     .font(.title3.weight(.semibold))
                 Spacer()
                 Button("关闭") { dismiss() }
@@ -597,6 +629,10 @@ private struct SimulatedPaymentSheet: View {
             HStack {
                 Text("模拟账本条目数：\(store.paymentEntryCount)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                Button(aurumText(store.language, "持牌收银台", "Licensed checkout")) {
+                    let v = Double(amountText) ?? 1.0
+                    Task { await store.createLicensedCheckout(amountYuan: v) }
+                }
                 Button("发送测试模拟红包（无真实资金流动）") {
                     let v = Double(amountText) ?? 1.0
                     Task { await store.createSimulatedRedPacket(amountYuan: v, blessing: blessing) }

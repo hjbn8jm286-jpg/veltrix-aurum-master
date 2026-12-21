@@ -34,7 +34,7 @@ unsafe fn from_c_str(ptr: *const c_char) -> Result<String, &'static str> {
 
 #[no_mangle]
 pub extern "C" fn aurum_core_version() -> *mut c_char {
-    to_c_string("0.7.0-unificatio".to_string())
+    to_c_string("0.8.0-confluentia".to_string())
 }
 
 #[no_mangle]

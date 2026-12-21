@@ -5,10 +5,19 @@ import UserNotifications
 
 /// AURUM IV — NATIVITAS: True Native macOS Application (SwiftUI + AppKit + PDFKit + AVFoundation).
 /// Pure native presentation layer communicating via stdio JSON-RPC IPC (no embedded browser, no localhost HTTP UI).
+///
+/// Launch env (product / dual-instance demo):
+/// - `AURUM_DATA_DIR` — isolated vault **base** (hosts modes/vita + modes/opera)
+/// - `AURUM_MODE=vita|opera` — skip chooser and enter mode
+/// - `AURUM_RELAY_URL` — shared HTTP relay (e.g. http://127.0.0.1:8790)
+/// - `AURUM_PASSPHRASE` — vault passphrase override (skips shared Keychain; dual-demo safe)
+/// - `AURUM_DISPLAY_NAME` — identity display name
+/// - `AURUM_ZERO_PYTHON=1` — force embedded Rust AurumCoreFFI (no Python IPC)
 @main
 struct AURUMIVApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var store = AurumAppStore.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup("AURUM IV") {
@@ -17,23 +26,53 @@ struct AURUMIVApp: App {
                 .preferredColorScheme(store.preferredColorScheme)
                 .frame(minWidth: 900, minHeight: 620)
                 .task {
-                    if store.isBooting && store.identity == nil {
-                        await store.boot()
+                    store.loadProductModePrefs()
+                    if store.needsModeChooser || store.productMode == nil {
+                        store.isBooting = false
+                        return
+                    }
+                    if store.identity == nil {
+                        await store.enterProductMode(store.productMode ?? .vita)
+                    }
+                }
+                .onChange(of: scenePhase) { phase in
+                    if phase == .active { store.nativeRelay.becameActive() }
+                    if phase == .background || phase == .inactive {
+                        if store.biometricLockEnabled && !store.isBooting && store.identity != nil {
+                            store.lockApp()
+                        }
                     }
                 }
         }
+        .defaultSize(width: 1100, height: 720)
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("AURUM") {
-                Button("聊天 (Chat)") { store.selectedTab = .chat }
-                    .keyboardShortcut("1", modifiers: .command)
-                Button("书信 (Letters)") { store.selectedTab = .letters }
-                    .keyboardShortcut("2", modifiers: .command)
-                Button("回忆 (Memory)") { store.selectedTab = .memory }
-                    .keyboardShortcut("3", modifiers: .command)
-                Button("我的 (Me)") { store.selectedTab = .me }
-                    .keyboardShortcut("4", modifiers: .command)
+                Button(aurumText(store.language, "模式选择（私人 / 专业）", "Choose mode (VITA / OPERA)")) { store.returnToModeChooser() }
+                    .keyboardShortcut("0", modifiers: .command)
+                Divider()
+                if store.productMode == .opera {
+                    Button(aurumText(store.language, "工作", "Work")) { store.selectedOperaTab = .work }
+                        .keyboardShortcut("1", modifiers: .command)
+                    Button(aurumText(store.language, "文档", "Docs")) { store.selectedOperaTab = .docs }
+                        .keyboardShortcut("2", modifiers: .command)
+                    Button(aurumText(store.language, "任务", "Tasks")) { store.selectedOperaTab = .tasks }
+                        .keyboardShortcut("3", modifiers: .command)
+                    Button(aurumText(store.language, "会议", "Meet")) { store.selectedOperaTab = .meet }
+                        .keyboardShortcut("4", modifiers: .command)
+                    Button(aurumText(store.language, "我的", "Me")) { store.selectedOperaTab = .me }
+                        .keyboardShortcut("5", modifiers: .command)
+                } else {
+                    Button(aurumText(store.language, "聊天", "Chat")) { store.selectedTab = .chat }
+                        .keyboardShortcut("1", modifiers: .command)
+                    Button(aurumText(store.language, "书信", "Letters")) { store.selectedTab = .letters }
+                        .keyboardShortcut("2", modifiers: .command)
+                    Button(aurumText(store.language, "回忆", "Memory")) { store.selectedTab = .memory }
+                        .keyboardShortcut("3", modifiers: .command)
+                    Button(aurumText(store.language, "我的", "Me")) { store.selectedTab = .me }
+                        .keyboardShortcut("4", modifiers: .command)
+                }
                 Divider()
                 Button("立即同步") {
                     Task { await store.syncNow() }
@@ -59,11 +98,30 @@ struct AURUMIVApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ContinuumPhysicalMacRunner.runIfConfigured()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-            if let _ = Bundle.main.bundleIdentifier {
+        // Bring primary window on-screen (fixes off-screen / multi-space restore issues).
+        DispatchQueue.main.async {
+            if let win = NSApp.windows.first(where: { $0.isVisible || $0.canBecomeMain }) ?? NSApp.windows.first {
+                if let screen = NSScreen.main {
+                    let visible = screen.visibleFrame
+                    var frame = win.frame
+                    if frame.maxX < visible.minX + 40 || frame.minX > visible.maxX - 40
+                        || frame.maxY < visible.minY + 40 || frame.minY > visible.maxY - 40 {
+                        frame.size.width = min(frame.width, visible.width - 80)
+                        frame.size.height = min(frame.height, visible.height - 80)
+                        frame.origin.x = visible.midX - frame.width / 2
+                        frame.origin.y = visible.midY - frame.height / 2
+                        win.setFrame(frame, display: true)
+                    }
+                }
+                win.makeKeyAndOrderFront(nil)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        if Bundle.main.bundleIdentifier != nil {
             UNUserNotificationCenter.current().delegate = self
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         }
     }
 

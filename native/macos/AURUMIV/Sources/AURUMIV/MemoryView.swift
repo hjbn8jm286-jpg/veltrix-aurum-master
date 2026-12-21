@@ -24,6 +24,7 @@ struct MemoryView: View {
     @State private var searchText: String = ""
     @State private var showPublishSheet: Bool = false
     @State private var showBookSheet: Bool = false
+    @State private var showConstellationSheet: Bool = false
     @State private var commentingEntryId: String?
     @State private var commentDraft: String = ""
 
@@ -49,6 +50,7 @@ struct MemoryView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
+                constellationCard
                 // Embedded LIBER MEMORIAE 1-year commemorative book banner (inside Memory, no extra main tab)
                 liberMemoriaeCard
 
@@ -94,6 +96,13 @@ struct MemoryView: View {
                 .help("普通个人数据导出永不受一年纪念书时间限制")
 
                 Button {
+                    showConstellationSheet = true
+                } label: {
+                    Label("双星星座", systemImage: "sparkles")
+                }
+                .disabled(!store.isBound)
+
+                Button {
                     showBookSheet = true
                 } label: {
                     Label("纪念书 (LIBER MEMORIAE)", systemImage: "book.closed")
@@ -113,12 +122,50 @@ struct MemoryView: View {
         .sheet(isPresented: $showBookSheet) {
             LiberMemoriaeSheet().environmentObject(store)
         }
+        .sheet(isPresented: $showConstellationSheet) {
+            ConstellationSheet().environmentObject(store)
+        }
+    }
+
+    private var constellationCard: some View {
+        let map = store.currentConstellation()
+        return HStack(spacing: 16) {
+            ConstellationCanvas(map: map, compact: true)
+                .frame(width: 120, height: 72)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(aurumText(store.language, "星座 · 双星", "Constellation · binary star"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AurumColors.accent(for: scheme))
+                if map.bound {
+                    Text(map.catalogCode)
+                        .font(.headline.monospaced())
+                    Text("轨道角 \(map.orbitAngleDeg)° · 珍藏星 \(map.memoryStars.count)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("建立唯一连接后生成专属双星标识")
+                        .font(.headline)
+                }
+            }
+            Spacer()
+            Button("打开星图") {
+                showConstellationSheet = true
+            }
+            .buttonStyle(.bordered)
+            .disabled(!map.bound)
+        }
+        .padding(16)
+        .background(AurumColors.card(for: scheme), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(AurumColors.accent(for: scheme).opacity(0.28), lineWidth: 1)
+        )
     }
 
     private var liberMemoriaeCard: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("LIBER MEMORIAE · 一周年实体纪念书")
+                Text(aurumText(store.language, "纪念书 · 一周年实体书", "Memorial book · first anniversary"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AurumColors.accent(for: scheme))
                 if store.bookEligibility.unlocked {
@@ -341,7 +388,7 @@ private struct LiberMemoriaeSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("LIBER MEMORIAE · 实体纪念书工作台（原生 PDFKit）")
+                    Text(aurumText(store.language, "纪念书 · 实体书工作台（原生预览）", "Memorial book desk (native preview)"))
                         .font(.title3.weight(.semibold))
                     Text("严格遵守连续保持同一唯一绑定满 1 自然年解锁机制，不可付费提前解锁。")
                         .font(.caption)
@@ -422,7 +469,7 @@ private struct LiberMemoriaeSheet: View {
                             Image(systemName: "doc.richtext")
                                 .font(.system(size: 42))
                                 .foregroundStyle(.secondary)
-                            Text("原生 PDFKit 翻页预览区")
+                            Text(aurumText(store.language, "原生翻页预览区", "Native page preview"))
                                 .font(.headline)
                             Text("解锁后生成纪念书，或点击左侧「打开本地 PDF 预览」直接在此审阅出血、装订边距与书脊排版。")
                                 .font(.caption)
@@ -438,6 +485,166 @@ private struct LiberMemoriaeSheet: View {
         }
         .padding(18)
         .frame(width: 860, height: 600)
+    }
+}
+
+private struct ConstellationSheet: View {
+    @EnvironmentObject private var store: AurumAppStore
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let map = store.currentConstellation()
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("CONSTELLATION")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AurumColors.accent(for: scheme))
+                    Text(map.bound ? map.catalogCode : "未绑定")
+                        .font(.title2.monospaced().weight(.semibold))
+                    if map.bound {
+                        Text(aurumText(
+                            store.language,
+                            "轨道 \(map.orbitAngleDeg)° · 间距 \(map.binarySeparation) · 珍藏 \(map.memoryStars.count)",
+                            "Orbit \(map.orbitAngleDeg)° · separation \(map.binarySeparation) · starred \(map.memoryStars.count)"
+                        ))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button("关闭") { dismiss() }
+            }
+            ConstellationCanvas(map: map, compact: false)
+                .frame(maxWidth: .infinity)
+                .frame(height: 360)
+                .background(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.05, green: 0.06, blue: 0.10),
+                            Color(red: 0.08, green: 0.09, blue: 0.14),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: 14)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(AurumColors.accent(for: scheme).opacity(0.35), lineWidth: 1)
+                )
+            if map.memoryStars.isEmpty {
+                Text("将回忆点亮为星标后，星点会确定性落在双方专属轨道上。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(map.memoryStars) { star in
+                            HStack {
+                                Text(star.title)
+                                    .font(.body.weight(.medium))
+                                Spacer()
+                                Text(star.memoryDate ?? "")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Text(String(format: "m%.1f", star.magnitude))
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(AurumColors.accent(for: scheme))
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 140)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(22)
+        .frame(width: 720, height: 620)
+        .background(AurumColors.canvas(for: scheme))
+    }
+}
+
+struct ConstellationCanvas: View {
+    let map: AurumConstellation.Map
+    var compact: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: reduceMotion || compact ? 1.0 : 1.0 / 30.0, paused: reduceMotion)) { timeline in
+            let t = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
+            Canvas { ctx, size in
+                guard map.bound else {
+                    let r = CGRect(origin: .zero, size: size)
+                    ctx.fill(Path(ellipseIn: r.insetBy(dx: size.width * 0.35, dy: size.height * 0.35)), with: .color(.white.opacity(0.08)))
+                    return
+                }
+                let sx = size.width / 440.0
+                let sy = size.height / 280.0
+                let orbit = Angle.degrees(Double(map.orbitAngleDeg) + (compact ? 0 : t * 4)).radians
+
+                // Soft horizon arc
+                var arc = Path()
+                arc.addArc(
+                    center: CGPoint(x: size.width * 0.5, y: size.height * 0.72),
+                    radius: min(size.width, size.height) * 0.42,
+                    startAngle: .degrees(200),
+                    endAngle: .degrees(340),
+                    clockwise: false
+                )
+                ctx.stroke(arc, with: .color(Color(red: 0.79, green: 0.66, blue: 0.42).opacity(0.35)), lineWidth: compact ? 0.8 : 1.2)
+
+                // Binary tether
+                if map.primaryStars.count >= 2 {
+                    let a = project(map.primaryStars[0].x, map.primaryStars[0].y, sx: sx, sy: sy, orbit: orbit, size: size)
+                    let b = project(map.primaryStars[1].x, map.primaryStars[1].y, sx: sx, sy: sy, orbit: orbit, size: size)
+                    var line = Path()
+                    line.move(to: a)
+                    line.addQuadCurve(to: b, control: CGPoint(x: (a.x + b.x) / 2, y: min(a.y, b.y) - 12))
+                    ctx.stroke(line, with: .color(Color(red: 0.79, green: 0.66, blue: 0.42).opacity(0.55)), lineWidth: compact ? 0.9 : 1.4)
+                    drawPrimary(ctx: ctx, at: a, label: compact ? nil : map.primaryStars[0].label, size: compact ? 5 : 8)
+                    drawPrimary(ctx: ctx, at: b, label: compact ? nil : map.primaryStars[1].label, size: compact ? 5 : 8)
+                }
+
+                for star in map.memoryStars {
+                    let p = project(star.x, star.y, sx: sx, sy: sy, orbit: orbit, size: size)
+                    let r = max(1.2, star.magnitude * (compact ? 0.7 : 1.1))
+                    ctx.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)),
+                             with: .color(Color(red: 0.87, green: 0.77, blue: 0.55).opacity(0.9)))
+                }
+            }
+        }
+    }
+
+    private func project(_ x: Double, _ y: Double, sx: CGFloat, sy: CGFloat, orbit: Double, size: CGSize) -> CGPoint {
+        let cx = 220.0
+        let cy = 140.0
+        let dx = x - cx
+        let dy = y - cy
+        let rx = dx * cos(orbit) - dy * sin(orbit)
+        let ry = dx * sin(orbit) + dy * cos(orbit)
+        return CGPoint(x: CGFloat(cx + rx) * sx, y: CGFloat(cy + ry) * sy)
+    }
+
+    private func drawPrimary(ctx: GraphicsContext, at p: CGPoint, label: String?, size: CGFloat) {
+        let gold = Color(red: 0.79, green: 0.66, blue: 0.42)
+        // Four-point classical star
+        var path = Path()
+        let arms: [(CGFloat, CGFloat)] = [(0, -1), (0.28, -0.28), (1, 0), (0.28, 0.28), (0, 1), (-0.28, 0.28), (-1, 0), (-0.28, -0.28)]
+        for (i, a) in arms.enumerated() {
+            let pt = CGPoint(x: p.x + a.0 * size, y: p.y + a.1 * size)
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        path.closeSubpath()
+        ctx.fill(path, with: .color(gold))
+        if let label {
+            ctx.draw(
+                Text(label).font(.system(size: 9, weight: .medium)).foregroundColor(gold.opacity(0.9)),
+                at: CGPoint(x: p.x, y: p.y + size + 10),
+                anchor: .top
+            )
+        }
     }
 }
 

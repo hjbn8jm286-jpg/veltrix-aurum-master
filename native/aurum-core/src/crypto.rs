@@ -119,6 +119,17 @@ pub fn create_olm_account(pickle_key: &[u8; 32], otks: usize) -> (String, String
     (pickle, ed_b64, curve_b64, otk_list)
 }
 
+/// Publish a fresh key on unbind, including for vaults created by older clients.
+/// A consumed first entry must not be advertised to the next contact.
+pub(crate) fn renew_invitation(pickle: &str, key: &[u8; 32]) -> Result<(String, (String, String))> {
+    let mut account: Account = AccountPickle::from_encrypted(pickle, key)?.into();
+    account.generate_one_time_keys(1);
+    let (id, public) = account.one_time_keys().into_iter().next()
+        .ok_or_else(|| anyhow!("MISSING_INVITATION_KEY"))?;
+    account.mark_keys_as_published();
+    Ok((account.pickle().encrypt(key), (id.to_base64(), B64.encode(public.as_bytes()))))
+}
+
 pub fn olm_create_outbound(
     account_pickle: &str,
     pickle_key: &[u8; 32],

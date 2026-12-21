@@ -426,6 +426,13 @@ class VMailPrivateSDK:
             raise VMailPrivateError("ciphertext_b64 must be valid base64") from exc
         if len(ct_raw) < 16:
             raise VMailPrivateError("ciphertext_b64 too short to be an authenticated ciphertext")
+        # Hard reject the old bug class: base64(JSON plaintext title/body) must never enter the store.
+        from .seal import looks_like_plaintext_json_letter
+
+        if looks_like_plaintext_json_letter(ct_raw):
+            raise VMailIsolationError(
+                "Refusing plaintext JSON disguised as ciphertext_b64; encrypt client-side with seal_letter_payload first"
+            )
 
         sender_addr = dom.address_for(sender_vid)
         peer_vid, peer_addr = dom.peer_for(sender_vid)
@@ -493,6 +500,59 @@ class VMailPrivateSDK:
             finally:
                 conn.close()
         return self._row_to_letter(row)
+
+    def has_ciphertext_sha256(self, *, relationship_id: str, ciphertext_sha256: str) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT 1 FROM vmail_private_letters
+                    WHERE relationship_id = ? AND ciphertext_sha256 = ?
+                    LIMIT 1
+                    """,
+                    (relationship_id, ciphertext_sha256),
+                ).fetchone()
+                return row is not None
+            finally:
+                conn.close()
+
+    def purge_plaintext_smuggled_letters(self, *, relationship_id: Optional[str] = None) -> int:
+        """Delete legacy rows that stored base64(JSON plaintext) as ciphertext_b64."""
+        from .seal import looks_like_plaintext_json_letter
+
+        removed = 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                if relationship_id:
+                    rows = conn.execute(
+                        "SELECT letter_id, ciphertext_b64 FROM vmail_private_letters WHERE relationship_id = ?",
+                        (relationship_id,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT letter_id, ciphertext_b64 FROM vmail_private_letters"
+                    ).fetchall()
+                for row in rows:
+                    try:
+                        raw = base64.b64decode(str(row["ciphertext_b64"]).encode("ascii"), validate=True)
+                    except Exception:
+                        continue
+                    if looks_like_plaintext_json_letter(raw):
+                        conn.execute(
+                            "DELETE FROM vmail_private_letters WHERE letter_id = ?",
+                            (row["letter_id"],),
+                        )
+                        removed += 1
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+        return removed
 
     def release_due_scheduled_letters(self, *, now_utc: Optional[str] = None) -> int:
         """Promote scheduled letters whose deliver_at <= now_utc for ACTIVE domains only."""

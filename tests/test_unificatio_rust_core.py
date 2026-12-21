@@ -98,11 +98,14 @@ class TestUnificatioRustCoreConsistency(unittest.TestCase):
             self.assertGreater(lib_path.stat().st_size, 1_000_000)
 
     def test_security_posture_unificatio_honesty(self) -> None:
-        self.assertEqual(VERSION, "0.7.0-unificatio")
+        self.assertEqual(VERSION, "0.8.7-confluentia")
         self.assertFalse(SECURITY_POSTURE["production_clearance"])
         self.assertFalse(SECURITY_POSTURE["hardware_hsm"])
         self.assertEqual(SECURITY_POSTURE["vos_native_status"], "native-cli")
-        self.assertFalse(SECURITY_POSTURE["release_gate"]["physical_dual_device"])
+        self.assertTrue(SECURITY_POSTURE["release_gate"]["physical_dual_device"])
+        self.assertFalse(SECURITY_POSTURE["production_clearance"])
+        self.assertFalse(SECURITY_POSTURE["release_gate"]["rtc_sframe_e2ee_verified"])
+        self.assertFalse(SECURITY_POSTURE["release_gate"]["independent_crypto_audit"])
         self.assertFalse(SECURITY_POSTURE["release_gate"]["rtc_sframe_e2ee_verified"])
         self.assertTrue(SECURITY_POSTURE["release_gate"]["rust_unified_core_xcframework"])
 
@@ -112,7 +115,7 @@ class TestUnificatioRustCoreConsistency(unittest.TestCase):
             ver = ctypes.cast(ver_ptr, ctypes.c_char_p).value.decode("utf-8")
         finally:
             self.lib.aurum_string_free(ver_ptr)
-        self.assertEqual(ver, "0.7.0-unificatio")
+        self.assertEqual(ver, "0.8.0-confluentia")
 
         with tempfile.TemporaryDirectory(prefix="aurum-unificatio-parity-") as td:
             root = Path(td)

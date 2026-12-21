@@ -9,16 +9,32 @@ public enum KeychainManager {
     public static let vaultAccount = "vault-passphrase"
 
     public static func loadOrCreateVaultSecret() throws -> String {
-        if let existing = readSecret(service: service, account: vaultAccount) {
+        try loadOrCreateVaultSecret(forMode: .vita)
+    }
+
+    /// Per-mode vault secrets — VITA and OPERA must not share Keychain material.
+    public static func loadOrCreateVaultSecret(forMode mode: AurumProductMode) throws -> String {
+        let account = "\(vaultAccount).\(mode.rawValue)"
+        if let existing = readSecret(service: service, account: account) {
             return existing
         }
-        // Migrate smoothly from prior Aeternum Keychain entry so existing user data unlocks seamlessly.
-        if let migrated = readSecret(service: legacyService, account: vaultAccount) {
-            try? writeSecret(migrated, service: service, account: vaultAccount)
-            return migrated
+        // VITA inherits legacy single-secret so existing private vaults keep unlocking.
+        if mode == .vita {
+            if let existing = readSecret(service: service, account: vaultAccount) {
+                try? writeSecret(existing, service: service, account: account)
+                return existing
+            }
+            if let migrated = readSecret(service: legacyService, account: vaultAccount) {
+                try? writeSecret(migrated, service: service, account: vaultAccount)
+                try? writeSecret(migrated, service: service, account: account)
+                return migrated
+            }
         }
         let fresh = UUID().uuidString + "-" + UUID().uuidString
-        try writeSecret(fresh, service: service, account: vaultAccount)
+        try writeSecret(fresh, service: service, account: account)
+        if mode == .vita {
+            try? writeSecret(fresh, service: service, account: vaultAccount)
+        }
         return fresh
     }
 

@@ -9,6 +9,7 @@ from .sdk import (
     VMailPrivateError,
     VMailPrivateSDK,
 )
+from .seal import open_letter_payload, seal_letter_payload
 
 __all__ = [
     "VMAIL_PRIVATE_SDK_VERSION",
@@ -17,4 +18,6 @@ __all__ = [
     "VMailIsolationError",
     "VMailPrivateError",
     "VMailPrivateSDK",
+    "seal_letter_payload",
+    "open_letter_payload",
 ]

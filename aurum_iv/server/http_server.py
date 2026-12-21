@@ -27,6 +27,14 @@ class AurumRelayHTTPServer(ThreadingHTTPServer):
 class _RelayRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def handle_one_request(self) -> None:
+        # A foreground wait may be cancelled between keep-alive requests,
+        # before _dispatch has had a chance to run.
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         # Never log bodies or private metadata to stderr by default
         return
@@ -84,6 +92,62 @@ class _RelayRequestHandler(BaseHTTPRequestHandler):
                 payload = json.loads(body.decode("utf-8")) if body else {}
                 self._send_json(200, self.engine.register_device(payload))
                 return
+
+            # Zero-Python native mailbox (Bearer token). Register is unauthenticated.
+            if method == "POST" and path == "/v1/native/register":
+                payload = json.loads(body.decode("utf-8")) if body else {}
+                self._send_json(200, self.engine.native_register(payload))
+                return
+            if path.startswith("/v1/native/"):
+                n_vid, n_dev = self.engine.native_auth(dict(self.headers.items()))
+                if method == "POST" and path == "/v1/native/bind_announce":
+                    payload = json.loads(body.decode("utf-8"))
+                    self._send_json(200, self.engine.native_bind_announce(n_vid, n_dev, payload))
+                    return
+                if method == "POST" and path == "/v1/native/send":
+                    payload = json.loads(body.decode("utf-8"))
+                    self._send_json(200, self.engine.native_send(n_vid, n_dev, payload))
+                    return
+                if method == "GET" and path in ("/v1/native/pull", "/v1/native/wait"):
+                    page = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                    def number(field, default):
+                        values = page.get(field, [default])
+                        val = values[0]
+                        if len(values) != 1 or len(val) > 19 or not val.isascii() or not val.isdecimal():
+                            raise RelayError(400, "INVALID_PAGE", "Expected one unsigned integer")
+                        return int(val)
+                    if path == "/v1/native/wait":
+                        self._send_json(200, self.engine.native_wait(n_vid, n_dev, number("after", "0"), number("wait_ms", "6000")))
+                        return
+                    self._send_json(200, self.engine.native_pull(n_vid, n_dev, number("after", "0"), number("limit", "200")))
+                    return
+                if method == "POST" and path == "/v1/native/ack":
+                    payload = json.loads(body.decode("utf-8"))
+                    self._send_json(200, self.engine.native_ack(n_vid, n_dev, payload.get("msg_ids") if isinstance(payload, dict) else None))
+                    return
+                if method == "GET" and path == "/v1/native/peer_device":
+                    q = urllib.parse.parse_qs(parsed.query)
+                    domain_id = (q.get("domain_id") or [""])[0]
+                    peer = self.engine.native_peer_device(domain_id, n_vid)
+                    self._send_json(200, {"peer_device_id": peer})
+                    return
+                if method == "PUT" and path.startswith("/v1/native/attachments/"):
+                    parts = path[len("/v1/native/attachments/") :].split("/")
+                    if len(parts) != 2:
+                        raise RelayError(400, "INVALID_PATH", "Expected /v1/native/attachments/{domain_id}/{attachment_id}")
+                    domain_id, att_id = urllib.parse.unquote(parts[0]), urllib.parse.unquote(parts[1])
+                    ct_sha = self.headers.get("X-Aurum-Ciphertext-SHA256", "")
+                    self._send_json(200, self.engine.native_upload_attachment(n_vid, n_dev, domain_id, att_id, body, ct_sha))
+                    return
+                if method == "GET" and path.startswith("/v1/native/attachments/"):
+                    parts = path[len("/v1/native/attachments/") :].split("/")
+                    if len(parts) != 2:
+                        raise RelayError(400, "INVALID_PATH", "Expected /v1/native/attachments/{domain_id}/{attachment_id}")
+                    domain_id, att_id = urllib.parse.unquote(parts[0]), urllib.parse.unquote(parts[1])
+                    blob = self.engine.native_download_attachment(n_vid, n_dev, domain_id, att_id)
+                    self._send_bytes(200, blob)
+                    return
+                raise RelayError(404, "NOT_FOUND", f"Unknown native route {method} {path}")
 
             # All other routes require Ed25519 device request signature authentication
             vid, device_id = self._auth(method, self.path, body)
@@ -196,6 +260,9 @@ class _RelayRequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json(404, {"error": "NOT_FOUND", "message": f"Unknown route {method} {path}"})
+        except (BrokenPipeError, ConnectionResetError):
+            # Local sends and lifecycle changes cancel in-flight wait requests.
+            self.close_connection = True
         except RelayError as exc:
             self._send_json(exc.status_code, {"error": exc.code, "message": exc.message})
         except json.JSONDecodeError as exc:
