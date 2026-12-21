@@ -102,5 +102,23 @@ final class ReliabilityTests: XCTestCase {
         let (_,recovered) = try await migrated.nativeRelay.openFile(id:fileID)
         XCTAssertEqual(recovered,data)
         print("PASS offline restore 1051 entries + 100 MiB on new device")
+        let synced = await boot("synchronized")
+        defer { synced.shutdown() }
+        let host = b.nativeRelay.mirror, guest = synced.nativeRelay.mirror
+        host.host(advertise:false)
+        try await waitFor { host.port != nil && !host.invitation.isEmpty }
+        guest.join(host.invitation,loopback:try XCTUnwrap(host.port))
+        try await waitFor { guest.lastSync != nil && host.lastSync != nil }
+        XCTAssertEqual(synced.messages.map(\.msgId),b.messages.map(\.msgId))
+        XCTAssertEqual(guest.receivedBlocks,26)
+        let (_,mirrored) = try await synced.nativeRelay.openFile(id:fileID)
+        XCTAssertEqual(mirrored,data)
+        await b.addSharedTodo(title:"sync task",dueDate:nil)
+        try await waitFor { synced.collabTodos.count == 1 }
+        XCTAssertEqual(guest.receivedBlocks,26)
+        await synced.toggleSharedTodo(try XCTUnwrap(synced.collabTodos.first))
+        try await waitFor { b.collabTodos.first?.completed == true }
+        XCTAssertEqual(host.receivedBlocks,0)
+        print("PASS bidirectional 1051-entry mirror, 100 MiB and ciphertext reuse")
     }
 }

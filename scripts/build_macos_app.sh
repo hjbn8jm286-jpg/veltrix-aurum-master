@@ -68,6 +68,8 @@ cat > "$OUT/Contents/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSLocalNetworkUsageDescription</key><string>连接你授权的另一台设备，同步私人资料。</string>
+  <key>NSBonjourServices</key><array><string>_aurum-mirror._tcp</string></array>
   <key>CFBundleName</key><string>AURUM IV</string>
   <key>CFBundleDisplayName</key><string>AURUM IV</string>
   <key>CFBundleIdentifier</key><string>com.veltrix.aurum-iv.unificatio</string>

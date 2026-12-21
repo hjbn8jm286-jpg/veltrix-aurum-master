@@ -514,6 +514,10 @@ struct MeView: View {
                 }
                 .foregroundStyle(AurumTheme.gold)
             }
+            Section("我的设备") {
+                DeviceSyncPanel(sync:store.nativeRelay.mirror)
+                NavigationLink("笔记、约定与待办") { DeviceWorkspaceView() }
+            }
             Section("唯一连接与专属域名") {
                 LabeledContent("设备", value: store.identity.label)
                 LabeledContent("连接状态", value: store.bound ? "已绑定" : "未绑定")
@@ -628,5 +632,50 @@ private struct IOSQuietHoursControls: View {
 
     private func saveClocks() {
         store.persistQuiet(quietHoursEnabled: true, quietHoursStart: start, quietHoursEnd: end)
+    }
+}
+
+private struct DeviceWorkspaceView:View {
+    @EnvironmentObject private var store:AppStore
+    @State private var title = ""
+    @State private var detail = ""
+    @State private var kind = 0
+    @State private var day = Date()
+    var body:some View {
+        Form {
+            Section("新建") {
+                Picker("类型",selection:$kind) {
+                    Text("笔记").tag(0)
+                    Text("约定").tag(1)
+                    Text("待办").tag(2)
+                }.pickerStyle(.segmented)
+                TextField("标题",text:$title)
+                if kind != 2 { TextField("内容",text:$detail,axis:.vertical) }
+                if kind == 1 { DatePicker("日期",selection:$day,displayedComponents:.date) }
+                Button("保存") {
+                    let date = DateFormatter()
+                    date.locale = Locale(identifier:"en_US_POSIX")
+                    date.dateFormat = "yyyy-MM-dd"
+                    let ops = ["collab.note_upsert","collab.event_upsert","collab.todo_upsert"]
+                    store.changeShared(ops[kind],args:["title":title,"content":detail,"notes":detail,"date_iso":date.string(from:day)])
+                    title = ""
+                    detail = ""
+                }.disabled(title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
+            Section("本机记录") {
+                ForEach(store.sharedRows) { row in
+                    if let done = row.done {
+                        Button { store.changeShared("collab.todo_toggle",args:["todo_id":row.id]) } label: {
+                            Label(row.title,systemImage:done ? "checkmark.circle.fill" : "circle")
+                        }
+                    } else {
+                        VStack(alignment:.leading) {
+                            Text(row.title).font(.headline)
+                            Text(row.detail).font(.callout)
+                        }
+                    }
+                }
+            }
+        }.navigationTitle("同步资料")
     }
 }

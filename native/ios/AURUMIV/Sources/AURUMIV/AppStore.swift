@@ -99,6 +99,21 @@ public final class AppStore: ObservableObject {
     @Published public var safetyNumber: String = ""
     public internal(set) var nativeRelay = AurumZeroPythonRelay()
     @Published var mediaTypes = [String:String]()
+    struct WorkspaceRow: Identifiable {
+        let id:String
+        let title:String
+        let detail:String
+        let done:Bool?
+    }
+    @Published var sharedRows = [WorkspaceRow]()
+    func changeShared(_ operation:String, args:[String:Any]) {
+        guard let engine else { return }
+        do {
+            _ = try engine.invoke(op:operation,args:args)
+            try reloadFromRustCore()
+        } catch { lastError = "无法更新记录" }
+    }
+
     @Published var favorites = Set<String>()
     @Published var files = [String:String]()
     @Published var delivery = [String:String]()
@@ -204,6 +219,7 @@ public final class AppStore: ObservableObject {
         files = [:]; delivery = [:]; readSent = []
         engine = nil
         clearOperaSession()
+        sharedRows = []
         favorites = []
         messages = []; letters = []; memories = []; timeCapsules = []
         bound = false; peerName = "未绑定"; safetyNumber = ""
@@ -282,6 +298,7 @@ public final class AppStore: ObservableObject {
         timeCapsules = []
         productMode = nil
         needsModeChooser = true
+        sharedRows = []
         favorites = []
         messages = []; letters = []; memories = []
         localVid = ""; peerVid = ""; relationshipId = ""
@@ -542,7 +559,7 @@ public final class AppStore: ObservableObject {
 
         delivery = snap["delivery"] as? [String:String] ?? [:]
         readSent = Set(snap["read_sent"] as? [String] ?? [])
-        let rawMsgs = (snap["messages"] as? [[String: Any]]) ?? []
+        let rawMsgs = ((snap["messages"] as? [[String: Any]]) ?? []).filter { delivery[$0["msg_id"] as? String ?? ""] != "device" }
         mediaTypes = [:]
         files = [:]
         for m in rawMsgs {
@@ -579,6 +596,15 @@ public final class AppStore: ObservableObject {
             )
         }
 
+        var workspace = [WorkspaceRow]()
+        for (kind,key) in [("notes","note_id"),("events","event_id"),("todos","todo_id")] {
+            for row in snap[kind] as? [[String:Any]] ?? [] {
+                guard let id = row[key] as? String, let title = row["title"] as? String else { continue }
+                let detail = ["date_iso","notes","content"].compactMap { row[$0] as? String }.joined(separator:" ")
+                workspace.append(WorkspaceRow(id:id,title:title,detail:detail,done:row["done"] as? Bool))
+            }
+        }
+        sharedRows = workspace
         let rawMemories = (snap["memories"] as? [[String: Any]])
             ?? (snap["archive_memories"] as? [[String: Any]])
             ?? []

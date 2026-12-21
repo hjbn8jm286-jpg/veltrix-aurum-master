@@ -306,7 +306,7 @@ public final class AurumAppStore: ObservableObject {
         let states = snap["delivery"] as? [String:String] ?? [:]
         if let msgs = snap["messages"] as? [[String: Any]] {
             self.messages = msgs.compactMap { m in
-                guard let msgId = m["msg_id"] as? String else { return nil }
+                guard let msgId = m["msg_id"] as? String, states[msgId] != "device" else { return nil }
                 let ts: String? = {
                     if let s = m["created_at"] as? String { return s }
                     if let n = m["timestamp"] as? NSNumber {
@@ -423,6 +423,15 @@ public final class AurumAppStore: ObservableObject {
             }
         }
 
+        collabEvents = (snap["events"] as? [[String:Any]] ?? []).compactMap { row in
+            guard let id = row["event_id"] as? String, let date = row["date_iso"] as? String else { return nil }
+            return AurumCollabEvent(eventId:id,title:row["title"] as? String ?? "",eventDate:date,notes:row["notes"] as? String)
+        }
+        collabTodos = (snap["todos"] as? [[String:Any]] ?? []).compactMap { row in
+            guard let id = row["todo_id"] as? String else { return nil }
+            return AurumCollabTodo(todoId:id,title:row["title"] as? String ?? "",completed:row["done"] as? Bool == true,dueDate:nil)
+        }
+
         if let book = snap["book"] as? [String: Any] {
             let unlocked = (book["unlocked"] as? Bool) ?? false
             self.bookEligibility = AurumBookEligibility(
@@ -494,6 +503,7 @@ public final class AurumAppStore: ObservableObject {
     }
 
     public func lockApp() {
+        nativeRelay.mirror.stop()
         isLocked = true
     }
 

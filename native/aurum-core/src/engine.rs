@@ -276,12 +276,17 @@ pub struct PersistedState {
     #[serde(default)]
     imported_media: HashSet<String>,
     #[serde(default)]
+    mirror: device_sync::Index,
+    #[serde(default)]
     delivery: BTreeMap<String, String>,
     #[serde(default)]
     received: BTreeMap<String, String>,
     #[serde(default)]
     read_sent: HashSet<String>,
 }
+
+#[path = "device_sync.rs"]
+mod device_sync;
 
 pub struct AurumEngine {
     state_path: PathBuf,
@@ -361,6 +366,7 @@ impl AurumEngine {
                 max_trusted_utc_secs: now_secs(),
                 outbox: Vec::new(),
                 imported_media: HashSet::new(),
+                mirror: device_sync::Index::default(),
                 delivery: BTreeMap::new(),
                 received: BTreeMap::new(),
                 read_sent: HashSet::new(),
@@ -986,6 +992,8 @@ impl AurumEngine {
             "letters": self.state.letters,
             "memories": self.state.memories,
             "notes": self.state.notes,
+            "events": self.state.events,
+            "todos": self.state.todos,
             "book": self.book_unlock_status(None, 0),
             "settings": {
                 "quiet_mode": self.state.quiet_mode,
@@ -1001,7 +1009,7 @@ impl AurumEngine {
     }
 
     fn visible_attachment<'a>(&self, msg: &'a ChatMessage, binding: &PeerBinding) -> Option<&'a Value> {
-        if msg.recalled { return None; }
+        if msg.recalled || self.state.imported_media.contains(&msg.msg_id) { return None; }
         match msg.attachment_domain.as_ref() {
             Some(id) if id != &binding.domain_id => return None,
             // Legacy vaults have no domain tag. Do not guess after an unbind.
@@ -1385,6 +1393,8 @@ impl AurumEngine {
                 if self.state.messages.len() == before {
                     bail!("message not found: {msg_id}");
                 }
+                self.state.mirror.hidden.insert(msg_id.into());
+                self.state.imported_media.remove(msg_id);
                 self.persist()?;
                 Ok(json!({
                     "deleted": true,
@@ -1829,6 +1839,26 @@ impl AurumEngine {
                     "epub_b64": B64.encode(&epub_bytes),
                 }))
             }
+            "mirror.post" => self.transaction(|eng| {
+                let body = args["body"].as_str().unwrap_or("").trim();
+                if body.is_empty() || body.len() > 65536 { bail!("INVALID_DEVICE_MESSAGE"); }
+                let item = eng.invoke("message.local_send", &json!({"body":body}))?;
+                let id = item["msg_id"].as_str().ok_or_else(|| anyhow!("MISSING_ID"))?;
+                if let Some(file) = args.get("attachment") {
+                    if file["mime_type"] != "application/vnd.aurum.parts-v1" ||
+                       !(1..=104857600).contains(&file["size_bytes"].as_u64().unwrap_or(0)) {
+                        bail!("INVALID_DEVICE_FILE");
+                    }
+                    let msg = eng.state.messages.last_mut().ok_or_else(||anyhow!("NO_MESSAGE"))?;
+                    msg.attachment = Some(file.clone());
+                    eng.state.imported_media.insert(id.into());
+                }
+                eng.state.delivery.insert(id.into(),"device".into());
+                Ok(json!({"msg_id":id}))
+            }),
+            "mirror.version" => self.mirror_version(),
+            "mirror.export" => self.mirror_export(args),
+            "mirror.merge" => self.transaction(|eng| eng.mirror_merge(args)),
             "history.attachment" => {
                 let id = args["msg_id"].as_str().ok_or_else(|| anyhow!("INVALID_ID"))?;
                 if !self.state.imported_media.contains(id) { return Ok(json!({})); }

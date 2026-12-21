@@ -1,9 +1,23 @@
-# AURUM IV · CONFLUENTIA 0.9.1 (91)
+# AURUM IV · CONFLUENTIA 0.9.2 (92)
 
 Internal candidate for macOS and iPadOS. Production clearance remains false.
 The application release, the Rust ABI (0.8.0-confluentia), the CIVITAS core lineage
 (0.9.0) and the JUNXIS image version are independent. The Git tag names a historical
 commit. The current workspace includes additional changes.
+
+## 0.9.2 · My devices
+
+Open the connection shield in VITA chat. On iPad you can also use 我 → 我的设备. Open the same Wi-Fi on both devices and grant local network access. On one device select 生成私密同步码. Paste the code into the other device and confirm ownership. This gives the other device access to private history, so do not share this code with a chat partner. Stop sync to invalidate the invitation and disconnect. Already imported data remains local. The code exists only during this foreground session. After locking the Mac app, backgrounding the tablet or switching vaults, start a new session.
+
+The device inbox (设备传输) holds text and files up to 100 MiB outside the partner chat. Saving an item works offline. Foreground sync merges messages, favorites, delivery states, letters, memories, notes, events, tasks and ciphertext attachments. Finish pending deliveries first. Keep the original relay available when an attachment has not been cached. The two vaults retain their own identities, keychain items, pairings, live sessions and outgoing queues. This feature does not grant either device permission to send as the other, or move calls, time capsules or OPERA state.
+
+The client uses Bonjour, Network.framework TLS with a session-specific random pre-shared key, and the existing encrypted history API. Document revisions are ordered by local counter and device identifier. Stars have separate revisions. Recalls take precedence over stale edits. Local deletion suppresses a later re-import on that device without deleting the other copy. Each changed history is exchanged as an encrypted snapshot. Only missing ciphertext blobs are transferred, verified against their digest and reused after reconnect. Progress is limited by available storage, 128 MiB per metadata frame and 100,000 attachment objects per offer.
+
+### Reproduce the checks
+
+- Build the Apple libraries and run `AURUM_TEST_BONJOUR=1 bash scripts/check_macos.sh` on a Mac with local networking enabled.
+- To run the iPad client in a separate Mac Catalyst process, install the Rust target `aarch64-apple-ios-macabi` and run `python3 scripts/test_device_sync.py --catalyst`.
+- For an actual iPad use a complete Xcode installation, an unlocked and trusted device with Developer Mode, a matching Apple Development certificate and wildcard provisioning profile. Run `python3 scripts/test_device_sync.py --device "$IPAD_UDID" --profile "$PROFILE"`. The acceptance client has its own bundle ID and uses a temporary vault. Accept local network access on the device if prompted. The test checks both directions, device identity isolation, two multipart files, collection counts, a task update, a favorite and an acknowledgement.
 
 ## 0.9.1 delivery and recovery
 
@@ -21,7 +35,7 @@ In a VITA chat, select 待发 to see queued messages and letters, attachments, a
 
 Configure the relay through the connection status button. Reopen the same vault and keep the app in the foreground for automatic retry after a network interruption. The local relay regression restarts with 34 messages and one attachment queued, removes the original file before retry and checks each received ID and the downloaded bytes.
 
-## 0.9.1 build and regression checks
+## 0.9.2 build and regression checks
 
 Apple Silicon Mac, Apple Command Line Tools or Xcode, Swift 6.3, Rust with Cargo and Python 3.13. Run from the project root.
 
@@ -35,9 +49,9 @@ bash scripts/check_macos.sh
 
 This builds both helpers from the local sources, generates the three ARM64 FFI slices and builds and starts the app with isolated data. It checks the Rust, Python and Mac test suites plus three local relay scenarios. The initial run needs network access for missing dependencies. Without Xcode, mac_tests.py uses a pinned Swift corelibs XCTest checkout. Set AURUM_XCTEST_SOURCE to an existing checkout at that revision to reuse it. The iPad peer case requires Xcode and an iPad simulator and runs separately via scripts/test_apple_delivery.py after a simulator-ready build is prepared.
 
-The reliability test uses an isolated temporary vault and terminates only its own test process and Release app instances. It exercises an interrupted 100 MiB transfer, 50 network cycles, 1,000 consecutive sends, offline migration and byte comparison. Run it separately with `python3 scripts/test_reliability.py "dist/candidates/0.9.1-91/AURUM IV.app"`.
+The reliability test uses an isolated temporary vault and terminates only its own test process and Release app instances. It exercises an interrupted 100 MiB transfer, 50 network cycles, 1,000 consecutive sends, offline migration and byte comparison. Run it separately with `python3 scripts/test_reliability.py "dist/candidates/0.9.2-92/AURUM IV.app"`.
 
-For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `dist/candidates/0.9.1-91/AURUM IV.app`. Both shell commands accept a fresh .app path as their first argument for repeated builds. Existing bundles are preserved. Set AURUM_CARGO_OFFLINE=1 for cached Rust dependencies. This private build is for testing. The OPERA helper uses test-policy containers. Production clearance stays off.
+For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `dist/candidates/0.9.2-92/AURUM IV.app`. Both shell commands accept a fresh .app path as their first argument for repeated builds. Existing bundles are preserved. Set AURUM_CARGO_OFFLINE=1 for cached Rust dependencies. This private build is for testing. The OPERA helper uses test-policy containers. Production clearance stays off.
 
 ## Foreground delivery and pairing in 0.8.7
 

@@ -150,6 +150,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
     }
 
     func stop() {
+        mirror.stop()
         resetTransport()
         awaitingHandshake = false
         if noticeEnabled { clearNotices() }
@@ -300,6 +301,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
     }
 
     public func enteredBackground() {
+        mirror.stop()
         suspended = true
         worker?.cancel()
         worker = nil
@@ -903,6 +905,90 @@ public final class AurumZeroPythonRelay: ObservableObject {
         return plain
     }
 
+    struct OwnItem:Identifiable {
+        let id:String
+        let body:String
+        let file:Bool
+    }
+
+    func ownItems() throws -> [OwnItem] {
+        guard let invoke else { throw DeviceSync.Failure.stopped }
+        let state = try invoke("core.snapshot",[:])
+        let states = state["delivery"] as? [String:String] ?? [:]
+        return (state["messages"] as? [Object] ?? []).reversed().compactMap { row in
+            guard let id = row["msg_id"] as? String, states[id] == "device", let body = row["body"] as? String
+            else { return nil }
+            return OwnItem(id:id,body:body,file:row["attachment"] is Object)
+        }
+    }
+
+    func saveForDevices(text:String, file:URL? = nil) throws {
+        guard let invoke else { throw DeviceSync.Failure.stopped }
+        var args:Object = ["body":text]
+        if let file {
+            let info = try file.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
+            guard file.isFileURL, info.isRegularFile == true, let size = info.fileSize,
+                  (1...Self.maxFile).contains(size), Self.validFilename(file.lastPathComponent)
+            else { throw URLError(.dataLengthExceedsMaximum) }
+            let raw = try Data(contentsOf:file)
+            guard raw.count == size else { throw DeviceSync.Failure.changed }
+            let parts = try prepareParts(raw,invoke:invoke)
+            let manifest = try invoke("attachment.encrypt",["data_b64":parts["data_b64"]!])
+            guard let encoded = manifest["cipher_b64"] as? String, let bytes = Data(base64Encoded:encoded),
+                  let key = manifest["file_key_b64"] as? String, let sha = manifest["sha256"] as? String
+            else { throw DeviceSync.Failure.frame }
+            let digest = Self.checksum(bytes)
+            try saveCipher(bytes,digest:digest)
+            args["body"] = file.lastPathComponent
+            args["attachment"] = ["attachment_id":"att_"+UUID().uuidString,"filename":file.lastPathComponent,
+                "size_bytes":size,"part_count":(size-1)/Self.blockSize+1,
+                "mime_type":"application/vnd.aurum.parts-v1","cipher_sha256":digest,
+                "file_key_b64":key,"sha256":sha] as Object
+        }
+        _ = try invoke("mirror.post",args)
+        libraryRevision = UUID()
+        refresh?()
+    }
+
+    lazy var mirror = DeviceSync(self)
+
+    func syncVersion() throws -> String {
+        guard let invoke, let version = try invoke("mirror.version",[:])["version"] as? String
+        else { throw DeviceSync.Failure.stopped }
+        return version
+    }
+
+    func captureSync(password:String) async throws -> (version:String,envelope:String,digests:Set<String>) {
+        guard let invoke, collected == nil else { throw DeviceSync.Failure.stopped }
+        let before = try syncVersion()
+        let snap = try invoke("core.snapshot",[:])
+        let delivery = snap["delivery"] as? [String:String] ?? [:]
+        let rows = snap["messages"] as? [Object] ?? []
+        collected = []
+        defer { collected = nil }
+        for row in rows {
+            guard let id = row["msg_id"] as? String, row["attachment"] is Object,
+                  row["recalled"] as? Bool != true, delivery[id] != "cancelled" else { continue }
+            try Task.checkCancellation()
+            _ = try await openFile(id:id)
+        }
+        let result = try invoke("mirror.export",["password":password])
+        guard let version = result["version"] as? String, version == before,
+              let encoded = result["backup_b64"] as? String, let digests = collected
+        else { throw DeviceSync.Failure.changed }
+        return (version,encoded,digests)
+    }
+
+    func applySync(_ envelope:String,password:String) throws -> Int {
+        guard let invoke, let count = try invoke("mirror.merge",["password":password,"backup_b64":envelope])["applied"] as? Int
+        else { throw DeviceSync.Failure.frame }
+        if count > 0 {
+            libraryRevision = UUID()
+            refresh?()
+        }
+        return count
+    }
+
     var collected:Set<String>?
     public func openFile(id:String) async throws -> (String,Data) {
         guard let invoke else { throw URLError(.notConnectedToInternet) }
@@ -1108,6 +1194,8 @@ public struct DeliveryBar: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
                     HStack { Text("私人连接").font(.title2.bold()); Spacer(); Button("完成") { settings = false } }
+                    DeviceSyncPanel(sync:relay.mirror)
+                    Divider()
                     PairingPanel(relay:relay, address:$address)
                     Divider()
                     Text("连接与投递").font(.headline)
