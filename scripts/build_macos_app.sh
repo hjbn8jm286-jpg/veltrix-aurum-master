@@ -13,6 +13,12 @@ command -v swift >/dev/null 2>&1 || {
   exit 1
 }
 
+if [[ ! -f "$ROOT/native/xcframework/AurumCoreFFI.xcframework/Info.plist" ]]; then
+  echo "Building the macOS host library from native/aurum-core..."
+  cargo build --release --locked --manifest-path "$ROOT/native/aurum-core/Cargo.toml" \
+    --target-dir "$ROOT/native/aurum-core/target"
+fi
+
 echo "[1/4] Building native SwiftUI + AppKit + PDFKit + AVFoundation binary (release)..."
 (cd "$ROOT/native/macos/AURUMIV" && swift build -c release)
 

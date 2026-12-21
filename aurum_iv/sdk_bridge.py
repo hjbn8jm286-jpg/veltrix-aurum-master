@@ -11,6 +11,7 @@ Integrates AURUM IV with:
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -467,7 +468,7 @@ class VIDBridge:
         if not dev:
             raise ValueError("device_id required")
         data = self._load()
-        now = __import__("datetime").datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         # Revoke any prior active map for this VOS identity (re-link replaces).
         for lnk in data["links"]:
             if lnk.get("vos_vid") == vos and lnk.get("status") == "active":
@@ -501,7 +502,7 @@ class VIDBridge:
         for lnk in data["links"]:
             if lnk.get("vos_vid") == vos and lnk.get("status") == "active":
                 lnk["status"] = "revoked"
-                lnk["revoked_at"] = __import__("datetime").datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+                lnk["revoked_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 lnk["revoked_by"] = actor_norm or "user"
                 changed += 1
         if changed:

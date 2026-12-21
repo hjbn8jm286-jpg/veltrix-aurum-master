@@ -25,6 +25,12 @@ Use Python 3.13 in a virtual environment and Rust stable. The host suite uses
 Pillow to render books and pypdf to check the exported files. The optional
 Apple XCFramework checks require full Xcode and `scripts/build_aurum_xcframework.sh`.
 
+For a Mac-only build, `scripts/build_macos_app.sh` uses the installed
+`AurumCoreFFI.xcframework` when available. Otherwise it builds the locked Rust
+library for the host and links `native/aurum-core/target/release/libaurum_core.a`
+with the same C headers. This path requires the macOS Command Line Tools and
+does not produce iOS or simulator slices.
+
 ```bash
 python3 -m pip install -r requirements-test.txt
 cargo build --locked --release --manifest-path native/crypto-core/Cargo.toml
