@@ -15,6 +15,7 @@ struct ChatView: View {
 
     @State private var sending = false
     @State private var draftText: String = ""
+    @State private var onlyFavorites = false
     @State private var searchText: String = ""
     @State private var isDropTargeted: Bool = false
     @State private var showCollabSheet: Bool = false
@@ -24,6 +25,7 @@ struct ChatView: View {
     private var filteredMessages: [AurumMessage] {
         // Hide legacy chat-embedded call offers from the transcript UI.
         let visible = store.messages.filter { m in
+            if onlyFavorites && m.favorited != true { return false }
             guard let t = m.text else { return true }
             return !t.hasPrefix(AurumCallMediaBridge.callSignalPrefix)
         }
@@ -37,7 +39,7 @@ struct ChatView: View {
 
     var body: some View {
         Group {
-            if store.isBound {
+            if store.isBound || !store.messages.isEmpty {
                 boundChatBody
             } else {
                 unboundWelcomeCard
@@ -50,6 +52,11 @@ struct ChatView: View {
         .navigationTitle(store.isBound ? store.peerDisplayName : "Chat · 聊天")
         .navigationSubtitle(store.aurumDomain?.vosPrivateUri ?? (store.isBound ? "端到端加密 · 1:1 唯一连接" : "尚未建立唯一连接"))
         .toolbar {
+            ToolbarItem {
+                Button { onlyFavorites.toggle() } label: {
+                    Label(onlyFavorites ? "显示全部" : "只看收藏",systemImage:onlyFavorites ? "star.fill" : "star")
+                }.help(onlyFavorites ? "显示全部" : "只看收藏")
+            }
             if store.isBound {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
@@ -138,7 +145,9 @@ struct ChatView: View {
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         if filteredMessages.isEmpty {
-                            Text(searchText.isEmpty ? "还没有消息。发送第一句话，或直接拖拽文件到窗口中发送。" : "没有匹配的本地消息。")
+                            Image(systemName:onlyFavorites ? "star" : "bubble.left.and.bubble.right").font(.largeTitle)
+                                .foregroundStyle(.secondary).padding(.top,40)
+                            Text(!searchText.isEmpty ? "没有匹配的本地消息。" : onlyFavorites ? "还没有收藏。右键点击消息即可收藏。" : "发送第一句话，或将文件拖到这里。")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .padding(.top, 40)
@@ -148,6 +157,7 @@ struct ChatView: View {
                                 .id(msg.id)
                         }
                     }
+                    .animation(.easeInOut(duration:0.18),value:onlyFavorites)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 14)
                 }
@@ -166,11 +176,18 @@ struct ChatView: View {
                     .opacity(isDropTargeted ? 0.85 : 0)
             )
             .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
-                handleDroppedFiles(providers)
+                store.isBound && handleDroppedFiles(providers)
             }
 
             Divider()
 
+            if !store.isBound {
+                Text("历史记录 · 只读。请在配对页建立新连接。").font(.callout).padding()
+            } else { composer }
+        }
+    }
+
+    @ViewBuilder private var composer: some View {
             if let reply = store.replyingTo {
                 HStack {
                     Text("回复：\(reply.text ?? reply.attachment?.filename ?? "消息")")
@@ -233,7 +250,6 @@ struct ChatView: View {
             }
             .padding(14)
             .background(AurumColors.card(for: scheme))
-        }
     }
 
     @ViewBuilder
@@ -293,26 +309,32 @@ struct ChatView: View {
                             Text(cap).font(.body)
                         }
                     } else {
-                        Text(msg.text ?? "")
-                            .font(.body)
-                            .textSelection(.enabled)
+                        if let text = msg.text, text.hasPrefix("> "), let split = text.range(of:"\n\n") {
+                            Text(String(text[..<split.lowerBound].dropFirst(2)))
+                                .lineLimit(3).font(.callout).foregroundStyle(.secondary)
+                                .padding(.leading,9).overlay(alignment:.leading) { Capsule().fill(Color.accentColor).frame(width:3) }
+                            Text(String(text[split.upperBound...])).textSelection(.enabled)
+                        } else {
+                            Text(msg.text ?? "").font(.body).textSelection(.enabled)
+                        }
                     }
                 }
                 .padding(.horizontal, 13)
                 .padding(.vertical, 9)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 17, style: .continuous)
                         .fill(isOut ? AurumColors.bubbleOut(for: scheme) : AurumColors.bubbleIn(for: scheme))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 17, style: .continuous)
                         .stroke(
                             store.highContrast ? AurumColors.accent(for: scheme).opacity(0.6) : Color.primary.opacity(0.08),
                             lineWidth: 1
                         )
                 )
+                .shadow(color:Color.black.opacity(scheme == .dark ? 0.16 : 0.05),radius:3,y:1)
                 .contextMenu {
-                    Button("引用回复") { store.replyingTo = msg }
+                    Button("引用回复") { store.replyingTo = msg }.disabled(!store.isBound || msg.recalled == true)
                     if let t = msg.text, !t.isEmpty {
                         Button("复制文本") {
                             NSPasteboard.general.clearContents()

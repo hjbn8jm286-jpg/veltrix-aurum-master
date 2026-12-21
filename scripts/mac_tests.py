@@ -75,7 +75,7 @@ def main(group=None):
             *files, main_file, *(bd/'AURUMCore.build').glob('*.swift.o'),
             core/'target/release/libaurum_core.a', '-L', xc, '-lXCTest',
             '-Xlinker', '-rpath', '-Xlinker', xc, '-o', exe)
-        run_suite(exe, env=env, timeout=240)
+        run_suite(exe, env=env, timeout=900 if group == "ReliabilityTests" else 240)
 
 
 if __name__ == '__main__':

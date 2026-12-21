@@ -225,6 +225,23 @@ impl Default for QuietHours {
     }
 }
 
+// A portable history has no device credential, account pickle or live session.
+#[derive(Deserialize)]
+struct History {
+    messages: Vec<ChatMessage>,
+    letters: Vec<PrivateLetter>,
+    memories: Vec<MemoryEntry>,
+    notes: Vec<CollabNote>,
+    #[serde(default)]
+    events: Vec<CollabEvent>,
+    #[serde(default)]
+    todos: Vec<CollabTodo>,
+    #[serde(default)]
+    delivery: BTreeMap<String,String>,
+    #[serde(default)]
+    outbox: Vec<Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
     pub schema_version: u32,
@@ -256,6 +273,8 @@ pub struct PersistedState {
     pub max_trusted_utc_secs: u64,
     #[serde(default)]
     outbox: Vec<Value>,
+    #[serde(default)]
+    imported_media: HashSet<String>,
     #[serde(default)]
     delivery: BTreeMap<String, String>,
     #[serde(default)]
@@ -341,6 +360,7 @@ impl AurumEngine {
                 quiet_hours: QuietHours::default(),
                 max_trusted_utc_secs: now_secs(),
                 outbox: Vec::new(),
+                imported_media: HashSet::new(),
                 delivery: BTreeMap::new(),
                 received: BTreeMap::new(),
                 read_sent: HashSet::new(),
@@ -1109,15 +1129,28 @@ impl AurumEngine {
                 if bytes.len() > 15*1024*1024 { bail!("FILE_TOO_LARGE"); }
                 let att_id = format!("att_{}",hex_lower(&random_bytes::<16>()?));
                 let digest = hex_lower(&sha256_bytes(&bytes));
-                let meta = json!({
+                let mut meta = json!({
                     "attachment_id":att_id, "filename":filename,
                     "mime_type":mime,"size_bytes":encrypted["plaintext_bytes"],
                     "file_key_b64":encrypted["file_key_b64"],"sha256":encrypted["sha256"],
                     "cipher_sha256":digest
                 });
+                if let Some(parts) = args["parts"].as_array() {
+                    if parts.is_empty() || parts.len()>25 || mime != "application/octet-stream" ||
+                        !(1..=104857600).contains(&args["length"].as_u64().unwrap_or(0)) ||
+                        parts.iter().any(|p| !p["id"].is_string() || !p["digest"].is_string()) {
+                        bail!("INVALID_PARTS");
+                    }
+                    meta["size_bytes"] = args["length"].clone();
+                    meta["part_count"] = json!(parts.len());
+                    meta["mime_type"] = json!("application/vnd.aurum.parts-v1");
+                }
                 let mut envelope = eng.seal_olm_envelope_with_attachment("file",caption,Some(meta))?;
                 let id = envelope["msg_id"].as_str().unwrap().to_string();
                 envelope["upload"] = json!({"id":att_id,"cipher":encrypted["cipher_b64"],"digest":digest});
+                if let Some(parts) = args["parts"].as_array() {
+                    envelope["upload"]["parts"] = json!(parts.iter().map(|p| json!({"id":p["id"],"digest":p["digest"]})).collect::<Vec<_>>());
+                }
                 eng.state.delivery.insert(id.clone(),"queued".into());
                 eng.state.outbox.push(envelope);
                 Ok(json!({"msg_id":id,"attachment_id":att_id}))
@@ -1149,6 +1182,40 @@ impl AurumEngine {
                     eng.state.outbox.push(receipt);
                 }
                 Ok(json!({"queued":queued}))
+            }),
+            "delivery.items" => Ok(json!({"items":self.state.outbox.iter().filter_map(|item| {
+                let id = item["msg_id"].as_str()?;
+                if self.state.delivery.get(id)?.as_str() != "queued" { return None; }
+                Some(json!({"id":id,"file":item["upload"].is_object(),"attempted":item["attempted"] == true}))
+            }).collect::<Vec<_>>()})),
+            "delivery.cancel" => self.transaction(|eng| {
+                let id = args["msg_id"].as_str().ok_or_else(|| anyhow!("INVALID_ID"))?;
+                let index = eng.state.outbox.iter().position(|item| item["msg_id"] == id)
+                    .ok_or_else(|| anyhow!("NOT_PENDING"))?;
+                if eng.state.outbox[index]["attempted"] == true ||
+                    eng.state.delivery.get(id).map(String::as_str) != Some("queued") {
+                    bail!("DELIVERY_ALREADY_STARTED");
+                }
+                eng.state.outbox.remove(index);
+                eng.state.delivery.insert(id.into(), "cancelled".into());
+                Ok(json!({"cancelled":true}))
+            }),
+            "delivery.begin" => self.transaction(|eng| {
+                let item = eng.state.outbox.first_mut().ok_or_else(|| anyhow!("EMPTY_OUTBOX"))?;
+                if item["msg_id"] != args["msg_id"] { bail!("OUTBOX_ORDER"); }
+                item["attempted"] = json!(true);
+                Ok(json!({"started":true}))
+            }),
+            "delivery.checkpoint" => self.transaction(|eng| {
+                let item = eng.state.outbox.first_mut().ok_or_else(|| anyhow!("EMPTY_OUTBOX"))?;
+                if item["msg_id"] != args["msg_id"] || item["attempted"] != true { bail!("OUTBOX_ORDER"); }
+                let upload = &mut item["upload"];
+                let index = upload["next"].as_u64().unwrap_or(0) as usize;
+                if upload["parts"].get(index).is_none() || upload["parts"][index]["id"] != args["part"] {
+                    bail!("INVALID_PART");
+                }
+                upload["next"] = json!(index+1);
+                Ok(json!({"next":index+1}))
             }),
             "delivery.pending" => Ok(json!({"envelopes":self.state.outbox.iter().take(32).collect::<Vec<_>>()})),
             "delivery.accept" => self.transaction(|eng| {
@@ -1762,6 +1829,48 @@ impl AurumEngine {
                     "epub_b64": B64.encode(&epub_bytes),
                 }))
             }
+            "history.attachment" => {
+                let id = args["msg_id"].as_str().ok_or_else(|| anyhow!("INVALID_ID"))?;
+                if !self.state.imported_media.contains(id) { return Ok(json!({})); }
+                let msg = self.state.messages.iter().find(|m| m.msg_id==id && !m.recalled)
+                    .ok_or_else(|| anyhow!("ATTACHMENT_UNAVAILABLE"))?;
+                Ok(json!({"attachment":msg.attachment}))
+            }
+            // Import documents only. Never replace this device's account, session or transport queue.
+            "history.export" => {
+                if !self.state.outbox.is_empty() { bail!("PENDING_DELIVERIES"); }
+                let documents = json!({
+                    "messages":self.state.messages, "letters":self.state.letters,
+                    "memories":self.state.memories, "notes":self.state.notes,
+                    "events":self.state.events, "todos":self.state.todos, "delivery":self.state.delivery,
+                });
+                crate::parity::seal_encrypted_backup(&serde_json::to_vec(&documents)?,
+                    args["backup_passphrase"].as_str().unwrap_or(""))
+            }
+            "history.import" => self.transaction(|eng| {
+                let dst = &mut eng.state;
+                if dst.binding.is_some() || !dst.messages.is_empty() || !dst.outbox.is_empty() ||
+                   !dst.letters.is_empty() || !dst.notes.is_empty() || !dst.memories.is_empty() ||
+                   !dst.todos.is_empty() || !dst.events.is_empty() { bail!("EMPTY_VAULT_REQUIRED"); }
+                let plain = crate::parity::open_encrypted_backup(
+                    args["backup_b64"].as_str().unwrap_or(""), args["backup_passphrase"].as_str().unwrap_or(""))?;
+                let old: History = serde_json::from_slice(&plain)?;
+                if !old.outbox.is_empty() { bail!("PENDING_DELIVERIES"); }
+                for m in &old.messages {
+                    if m.attachment.is_some() && !m.recalled &&
+                       old.delivery.get(&m.msg_id).map(String::as_str) != Some("cancelled") {
+                        dst.imported_media.insert(m.msg_id.clone());
+                    }
+                }
+                dst.messages = old.messages;
+                dst.letters = old.letters;
+                dst.notes = old.notes;
+                dst.memories = old.memories;
+                dst.events = old.events;
+                dst.todos = old.todos;
+                dst.delivery = old.delivery;
+                Ok(json!({"messages":dst.messages.len(),"attachments":dst.imported_media.len()}))
+            }),
             "backup.export" => {
                 let pw = args.get("backup_passphrase").and_then(|v| v.as_str()).unwrap_or("");
                 let json_bytes = serde_json::to_vec(&self.state)?;

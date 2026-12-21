@@ -13,6 +13,24 @@ final class DeliveryTests: XCTestCase {
     }
 
     @MainActor
+    func testPortableBackupCompatibility() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let seed = UUID().uuidString
+        let bridge = try AurumRustBridge(stateFile:folder.appendingPathComponent("state.enc"),passphrase:seed)
+        defer { bridge.close() }
+        let legacy = try bridge.invokeSync(op:"backup.export",args:["backup_passphrase":seed])
+        let file = folder.appendingPathComponent("legacy.aurumbak")
+        try JSONSerialization.data(withJSONObject:legacy).write(to:file)
+        try await PortableHistory.verify(file,password:seed)
+        try Data("AURUM-HISTORY-1\n".utf8).write(to:file)
+        do {
+            try await PortableHistory.verify(file,password:seed)
+            XCTFail("empty archive accepted")
+        } catch PortableHistory.Failure.invalid {}
+    }
+
+    @MainActor
     func testDeliveryEndpoints() async throws {
         for bad in ["http://192.0.2.1","http://localhost.example.org","https://a:b@relay.test","https://relay.test/?token=test","https://relay.test/other","file:///tmp/file"] {
             XCTAssertNil(AurumZeroPythonRelay.normalized(bad))
@@ -111,11 +129,13 @@ final class DeliveryTests: XCTestCase {
         b.nativeRelay.networkChanged(true)
         try await exchange { a.messages.last?.deliveryState == "read" }
         b.nativeRelay.networkChanged(false)
+        b.replyingTo = b.messages.first
         let reply = await b.sendTextMessage("AURUM-return")
         XCTAssertTrue(reply)
         await b.nativeRelay.sync()
         XCTAssertEqual(b.messages.last?.deliveryState,"queued")
         b.nativeRelay.networkChanged(true)
+        b.nativeRelay.retryPending(try XCTUnwrap(b.messages.last?.msgId))
         // Automatic drain after connectivity is restored, without manual sync on the sender.
         for _ in 0..<60 {
             if b.messages.last?.deliveryState != "queued" { break }
@@ -123,7 +143,9 @@ final class DeliveryTests: XCTestCase {
         }
         XCTAssertNotEqual(b.messages.last?.deliveryState,"queued")
         try await exchange { b.messages.last?.deliveryState == "delivered" }
-        XCTAssertEqual(a.messages.last?.text,"AURUM-return")
+        XCTAssertEqual(a.messages.last?.text,"> \(text)\n\nAURUM-return")
+        await a.toggleFavoriteMessage(try XCTUnwrap(a.messages.last))
+        XCTAssertTrue(a.messages.last?.favorited == true)
         await a.sendLetter(title:"note",body:"AURUM-private-letter")
         try await exchange { b.letters.count == 1 }
         XCTAssertEqual(a.messages.count,2)
@@ -178,5 +200,36 @@ final class DeliveryTests: XCTestCase {
         let again = await b.downloadAttachment(msgId:fileId,outputDir:folder)
         XCTAssertNil(again)
         XCTAssertEqual(try Data(contentsOf:file),existing)
+        a.nativeRelay.configure("",save:false)
+        let backup = folder.appendingPathComponent("offline.aurumbak")
+        try await PortableHistory.export(try XCTUnwrap(a.rustBridge),relay:a.nativeRelay,to:backup,password:seed)
+        let fresh = await boot("new")
+        defer { fresh.shutdown() }
+        let target = try XCTUnwrap(fresh.rustBridge)
+        do {
+            try await PortableHistory.verify(backup,password:seed+"wrong",destination:target,relay:fresh.nativeRelay)
+            XCTFail("wrong password accepted")
+        } catch PortableHistory.Failure.invalid {}
+        var damage = try Data(contentsOf:backup)
+        damage[damage.count-1] ^= 1
+        let corrupt = folder.appendingPathComponent("corrupt.aurumbak")
+        try damage.write(to:corrupt)
+        do {
+            try await PortableHistory.verify(corrupt,password:seed,destination:target,relay:fresh.nativeRelay)
+            XCTFail("corrupt file accepted")
+        } catch PortableHistory.Failure.invalid {}
+        await fresh.refreshSnapshot()
+        XCTAssertTrue(fresh.messages.isEmpty)
+        try await PortableHistory.verify(backup,password:seed,destination:target,relay:fresh.nativeRelay)
+        await fresh.refreshSnapshot()
+        XCTAssertEqual(fresh.messages.map(\.msgId),a.messages.map(\.msgId))
+        XCTAssertEqual(fresh.messages.dropFirst().first?.favorited,true)
+        XCTAssertEqual(fresh.letters.count,1)
+        let (_,bytes) = try await fresh.nativeRelay.openFile(id:fileId)
+        XCTAssertEqual(bytes,payload)
+        do {
+            try await PortableHistory.verify(backup,password:seed,destination:target,relay:fresh.nativeRelay)
+            XCTFail("non-empty vault overwritten")
+        } catch PortableHistory.Failure.notEmpty {}
     }
 }

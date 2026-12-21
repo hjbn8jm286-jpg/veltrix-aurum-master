@@ -66,6 +66,17 @@ struct ChatView: View {
     @EnvironmentObject private var store: AppStore
     @State private var draft = ""
 
+    @State private var query = ""
+    @State private var starredOnly = false
+    @State private var replyID:String?
+    private var rows:[ChatLine] {
+        store.messages.filter { line in
+            (!starredOnly || store.favorites.contains(line.id)) &&
+            (query.isEmpty || line.text.localizedCaseInsensitiveContains(query) ||
+                (store.files[line.id] ?? "").localizedCaseInsensitiveContains(query))
+        }
+    }
+
     @State private var picking = false
     @State private var selection: PhotosPickerItem?
     @State private var photo: PrivatePhoto?
@@ -79,16 +90,21 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             DeliveryBar(relay:store.nativeRelay)
+            HStack {
+                TextField("搜索消息和文件",text:$query).textFieldStyle(.roundedBorder)
+                Button { starredOnly.toggle() } label: { Image(systemName:starredOnly ? "star.fill":"star") }
+                    .accessibilityLabel("只看收藏")
+            }.padding(.horizontal)
             if let error = store.lastError { Text(error).font(.caption).foregroundStyle(.orange) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if store.messages.isEmpty {
-                        Text("端到端加密私人对话。发送第一条消息开始聊天。")
+                    if rows.isEmpty {
+                        Text(store.messages.isEmpty ? "端到端加密私人对话。发送第一条消息开始聊天。" : "没有符合条件的消息。")
                             .font(.subheadline)
                             .foregroundStyle(AurumTheme.ivory.opacity(0.65))
                             .padding(.top, 24)
                     }
-                    ForEach(store.messages) { line in
+                    ForEach(rows) { line in
                         HStack {
                             if line.direction == .out { Spacer(minLength: 40) }
                             VStack(alignment:.trailing,spacing:3) {
@@ -97,6 +113,11 @@ struct ChatView: View {
                                 .foregroundStyle(line.direction == .out ? AurumTheme.obsidian : AurumTheme.ivory)
                                 .background(line.direction == .out ? AurumTheme.gold : AurumTheme.ink)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .contextMenu {
+                                    Button("引用回复") { replyID = line.id }
+                                    Button(store.favorites.contains(line.id) ? "取消收藏" : "收藏") { store.toggleFavorite(line.id) }
+                                }
+                            if store.favorites.contains(line.id) { Image(systemName:"star.fill").font(.caption) }
                             if let name = store.files[line.id] {
                                 ClipMessageButton(relay:store.nativeRelay,id:line.id,mime:store.mediaTypes[line.id])
                                 Button(ClipType(mime:store.mediaTypes[line.id]) == nil ? "保存附件 · " + name : "保存到文件") {
@@ -126,6 +147,13 @@ struct ChatView: View {
                 }
                 .padding()
             }
+            if let reply = store.messages.first(where:{ $0.id == replyID }) {
+                HStack {
+                    Text(reply.text).lineLimit(1)
+                    Spacer()
+                    Button("取消引用") { replyID = nil }
+                }.font(.caption).padding(.horizontal)
+            }
             HStack(spacing: 10) {
                 PhotosPicker(selection:$selection,matching:.images) {
                     Image(systemName:"photo")
@@ -139,7 +167,13 @@ struct ChatView: View {
                     .background(AurumTheme.ink)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                 Button("发送") {
-                    if store.sendText(draft) != nil { draft = "" }
+                    guard !draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+                    var text = draft
+                    if let line = store.messages.first(where:{ $0.id == replyID }) {
+                        let excerpt = line.text.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ").prefix(120)
+                        text = "> \(excerpt)\n\n\(draft)"
+                    }
+                    if store.sendText(text) != nil { draft = ""; replyID = nil }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(AurumTheme.gold)
@@ -189,7 +223,7 @@ struct ChatView: View {
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 _ = try store.nativeRelay.queueFile(at:url)
                 store.lastError = nil
-            } catch { store.lastError = "未加入发件箱，请确认已配对并选择小于 15 MiB 的非空文件" }
+            } catch { store.lastError = "未加入发件箱，请确认已配对并选择不超过 100 MiB 的非空文件" }
         }
         .fileExporter(isPresented:$exporting,document:file,contentType:.data,defaultFilename:filename) { result in
             file = nil

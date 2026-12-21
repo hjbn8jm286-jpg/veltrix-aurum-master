@@ -247,7 +247,7 @@ struct MeView: View {
                         Text(m.label).tag(m)
                     }
                 }
-                Toggle("启用触控 ID / 系统密码应用锁（失焦后锁定）", isOn: Binding(
+                Toggle("启用触控 ID / 系统密码应用锁（启动、失焦或系统空闲 5 分钟后锁定）", isOn: Binding(
                     get: { store.biometricLockEnabled },
                     set: { store.setBiometricLockEnabled($0) }
                 ))
@@ -284,6 +284,18 @@ struct MeView: View {
                         }
                     }
                     .disabled(backupPassphrase.count < 8)
+                }
+                if store.zeroPythonMode && store.productMode == .vita {
+                    Button("只验证备份与附件…") {
+                        let panel = NSOpenPanel()
+                        if panel.runModal() == .OK, let url = panel.url {
+                            let bp = backupPassphrase
+                            backupPassphrase = ""
+                            Task { await store.verifyHistory(url,password:bp) }
+                        }
+                    }.disabled(backupPassphrase.count < 8)
+                    Text("导出前请发完待发项目。0.9.1 迁移备份包含聊天、书信、共享记录和可用附件。请在未配对的空资料库恢复，随后重新配对。原设备会话不会启用。").font(.caption)
+                    Text("系统通知只提示有新消息，始终隐藏消息正文。").font(.caption)
                 }
                 Text(store.zeroPythonMode
                      ? "Zero-Python：AES-256-GCM 口令备份（Rust 核心）"

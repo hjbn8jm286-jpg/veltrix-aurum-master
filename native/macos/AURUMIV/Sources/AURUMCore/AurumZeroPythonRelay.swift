@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Security
 import Network
 import UserNotifications
@@ -62,6 +63,12 @@ public final class AurumZeroPythonRelay: ObservableObject {
     private func updateQueue(_ status: Object) {
         let value = DeliverySummary(status)
         if value != summary { summary = value }
+        let rows = value.total == 0 ? [] : ((try? invoke?("delivery.items",[:])["items"] as? [Object]) ?? [])
+        let fresh = rows.compactMap { row -> PendingItem? in
+            guard let id = row["id"] as? String else { return nil }
+            return PendingItem(id:id,file:row["file"] as? Bool == true,attempted:row["attempted"] as? Bool == true)
+        }
+        if fresh != items { items = fresh }
     }
 
     private func refreshQueue() {
@@ -105,14 +112,16 @@ public final class AurumZeroPythonRelay: ObservableObject {
     private static let noticeID = "com.veltrix.aurumiv.mailbox"
     nonisolated public static let refreshID = "com.veltrix.aurumiv.refresh"
     private let credentials: (String) throws -> String
-    private static let session: URLSession = {
+    private static let session = makeSession(transfer:false)
+    private static let fileSession = makeSession(transfer:true)
+    private static func makeSession(transfer:Bool) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 25
+        config.timeoutIntervalForRequest = transfer ? 45 : 12
+        config.timeoutIntervalForResource = transfer ? 180 : 25
         config.httpShouldSetCookies = false
         config.urlCache = nil
         return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-    }()
+    }
     init(credentials: ((String) throws -> String)? = nil) {
         // XCTest and command line hosts do not have an application notification center.
         let application = Bundle.main.object(forInfoDictionaryKey:"CFBundlePackageType") as? String == "APPL"
@@ -153,6 +162,12 @@ public final class AurumZeroPythonRelay: ObservableObject {
         registered = false
         busy = false
         deviceToken = ""
+        cache = nil
+        items = []
+        retryTarget = nil
+        problem = [:]
+        transfer = nil
+        collected = nil
         invoke = nil
         refresh = nil
         authDeviceId = ""
@@ -163,7 +178,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
         status = "未配置中继"
     }
 
-    func attach(endpoint: String?, engine: @escaping Engine, refresh: @escaping () -> Void) throws {
+    func attach(root: URL? = nil, endpoint: String?, engine: @escaping Engine, refresh: @escaping () -> Void) throws {
         stop()
         let snap = try engine("core.snapshot", [:])
         guard let id = (snap["devices"] as? [Object])?.first?["device_id"] as? String,
@@ -176,6 +191,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
         refreshEnabled = useSystemServices && UserDefaults.standard.bool(forKey:preferencesKey + ".refresh")
         suspended = useSystemServices && UIApplication.shared.applicationState == .background
         #endif
+        cache = root?.appendingPathComponent("encrypted-parts",isDirectory:true)
         self.invoke = engine
         let state = try engine("delivery.status",[:])
         let link = state["binding"] as? Object
@@ -546,6 +562,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
         canWait = false
         var changed = false
         var newContent = false
+        var sending:String?
         more = false
         defer {
             if generation == current {
@@ -651,10 +668,19 @@ public final class AurumZeroPythonRelay: ObservableObject {
                 try Task.checkCancellation()
                 guard envelope["domain_id"] as? String == domain, envelope["peer_vid"] as? String == peer,
                       let id = envelope["msg_id"] as? String else { throw URLError(.badServerResponse) }
+                sending = id
+                if envelope["attempted"] as? Bool != true && (envelope["upload"] != nil || items.contains(where: { $0.id == id })) {
+                    _ = try engine("delivery.begin",["msg_id":id])
+                    changed = true
+                }
                 if let upload = envelope["upload"] as? Object {
+                    try await putParts(upload,domain:domain,id:id,invoke:engine)
                     guard let att = upload["id"] as? String, let digest = upload["digest"] as? String,
                           let encoded = upload["cipher"] as? String, let cipher = Data(base64Encoded:encoded)
                     else { throw URLError(.cannotDecodeContentData) }
+                    if cache != nil { try saveCipher(cipher,digest:digest) }
+                    transfer = upload["parts"] == nil ? "正在上传 · 1/1" : "正在提交文件清单"
+                    defer { transfer = nil }
                     _ = try await blob(domain,att,upload:cipher,digest:digest)
                 }
                 var wire = envelope.filter { ["protocol","msg_id","domain_id","sender_vid","olm_msg_type","ciphertext_b64"].contains($0.key) }
@@ -664,7 +690,10 @@ public final class AurumZeroPythonRelay: ObservableObject {
                 let accepted = try await request("/v1/native/send",body:wire)
                 guard accepted["msg_id"] as? String == id else { throw URLError(.badServerResponse) }
                 _ = try engine("delivery.accept",["msg_id":id])
+                sending = nil
+                if problem[id] != nil { problem[id] = nil }
                 changed = true
+                if retryTarget == id { retryTarget = nil; break }
             }
             updateQueue(try engine("delivery.status",[:]))
             more = more || pending > 0
@@ -690,6 +719,9 @@ public final class AurumZeroPythonRelay: ObservableObject {
                 retryAt = Date(timeIntervalSinceNow:Double(Self.delay(failures)))
                 status = "连接中断，等待自动重试"
             }
+            if let sending {
+                problem[sending] = e.domain == "AURUM.Relay" ? "中继返回 HTTP \(e.code) · " + status : e.localizedDescription
+            }
         }
     }
 
@@ -714,10 +746,15 @@ public final class AurumZeroPythonRelay: ObservableObject {
     }
 
     private func sealFile(data:Data,filename:String,caption:String,kind:ClipType?) throws -> String {
-        guard let invoke, Self.validFilename(filename), !data.isEmpty, data.count <= 15*1024*1024-28 else {
+        guard let invoke, Self.validFilename(filename), !data.isEmpty, data.count <= (kind == nil ? Self.maxFile : 15*1024*1024-28) else {
             throw URLError(.cannotCreateFile)
         }
-        var fields: Object = ["data_b64":data.base64EncodedString(),"filename":filename,"caption":caption]
+        var fields:Object = ["filename":filename,"caption":caption]
+        if data.count > Self.blockSize && kind == nil {
+            fields.merge(try prepareParts(data,invoke:invoke)) { _, value in value }
+        } else {
+            fields["data_b64"] = data.base64EncodedString()
+        }
         if let kind { fields["media"] = kind.rawValue }
         let result = try invoke("delivery.file",fields)
         guard let id = result["msg_id"] as? String else { throw URLError(.cannotParseResponse) }
@@ -730,7 +767,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
     public func queueFile(at url: URL, caption: String = "") throws -> String {
         let info = try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
         guard url.isFileURL, info.isRegularFile == true, let size = info.fileSize,
-              size > 0, size <= 15*1024*1024-28 else { throw URLError(.dataLengthExceedsMaximum) }
+              size > 0, size <= Self.maxFile else { throw URLError(.dataLengthExceedsMaximum) }
         return try queueFile(data:Data(contentsOf:url),filename:url.lastPathComponent,caption:caption)
     }
 
@@ -752,29 +789,157 @@ public final class AurumZeroPythonRelay: ObservableObject {
         refresh?()
     }
 
-    public func openFile(id: String) async throws -> (String,Data) {
+    struct PendingItem: Identifiable, Equatable {
+        let id:String
+        let file:Bool
+        let attempted:Bool
+    }
+    @Published private(set) var items:[PendingItem] = []
+    @Published private(set) var problem:[String:String] = [:]
+    @Published private(set) var transfer: String?
+    private var retryTarget:String?
+    private var cache:URL?
+    private static let blockSize = 4 * 1024 * 1024
+    private static let maxFile = 25 * blockSize
+
+    func cancelPending(_ id:String) throws {
+        guard !busy, let invoke else { throw URLError(.resourceUnavailable) }
+        _ = try invoke("delivery.cancel",["msg_id":id])
+        problem[id] = nil
+        if retryTarget == id { retryTarget = nil }
+        refreshQueue()
+        refresh?()
+        libraryRevision = UUID()
+        if paused && items.first?.attempted != true { retry() }
+    }
+
+    func retryPending(_ id:String) {
+        guard canRetry, items.contains(where: { $0.id == id }) else { return }
+        // Keep the session order. Drain prerequisites before this ID.
+        retryTarget = id
+        retry()
+    }
+
+    static func checksum(_ data:Data) -> String {
+        SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined()
+    }
+
+    private func location(_ digest:String) throws -> URL {
+        guard let cache, digest.utf8.count == 64, digest.allSatisfy({ $0.isASCII && $0.isHexDigit })
+        else { throw URLError(.cannotCreateFile) }
+        try FileManager.default.createDirectory(at:cache,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        return cache.appendingPathComponent(digest)
+    }
+
+    func cached(_ digest:String) throws -> Data {
+        let bytes = try Data(contentsOf:location(digest))
+        guard Self.checksum(bytes) == digest else { throw URLError(.cannotDecodeContentData) }
+        return bytes
+    }
+
+    func saveCipher(_ data:Data, digest:String) throws {
+        guard Self.checksum(data) == digest else { throw URLError(.cannotDecodeContentData) }
+        try data.write(to:location(digest),options:.atomic)
+    }
+
+    private func prepareParts(_ data:Data, invoke:Engine) throws -> Object {
+        var parts = [Object]()
+        for offset in stride(from:0,to:data.count,by:Self.blockSize) {
+            let block = data.subdata(in:offset..<min(data.count,offset+Self.blockSize))
+            let sealed = try invoke("attachment.encrypt",["data_b64":block.base64EncodedString()])
+            guard let encoded = sealed["cipher_b64"] as? String, let bytes = Data(base64Encoded:encoded),
+                  let key = sealed["file_key_b64"] as? String, let sha = sealed["sha256"] as? String
+            else { throw URLError(.cannotParseResponse) }
+            let digest = Self.checksum(bytes)
+            try saveCipher(bytes,digest:digest)
+            parts.append(["id":"att_"+UUID().uuidString, "digest":digest, "file_key_b64":key, "sha256":sha])
+        }
+        let manifest = try JSONSerialization.data(withJSONObject:["parts":parts,"sha256":Self.checksum(data)])
+        return ["parts":parts.map { ["id":$0["id"]!, "digest":$0["digest"]!] },
+                "length":data.count, "data_b64":manifest.base64EncodedString()]
+    }
+
+    private func putParts(_ upload:Object, domain:String, id:String, invoke:Engine) async throws {
+        guard let parts = upload["parts"] as? [Object] else { return }
+        defer { transfer = nil }
+        for (index,part) in parts.enumerated().dropFirst(upload["next"] as? Int ?? 0) {
+            guard let aid = part["id"] as? String, let digest = part["digest"] as? String else {
+                throw URLError(.cannotParseResponse)
+            }
+            try Task.checkCancellation()
+            transfer = "正在上传 · \(index + 1)/\(parts.count)"
+            _ = try await blob(domain,aid,upload:cached(digest),digest:digest)
+            _ = try invoke("delivery.checkpoint",["msg_id":id,"part":aid])
+        }
+    }
+
+    // Only ciphertext is persisted. The existing core validates and opens each part.
+    private func fetch(_ meta:Object, domain:String?, invoke:Engine, local:Data? = nil) async throws -> Data {
+        guard let aid = (meta["id"] ?? meta["attachment_id"]) as? String,
+              let digest = (meta["digest"] ?? meta["cipher_sha256"]) as? String,
+              let key = meta["file_key_b64"] as? String, let sha = meta["sha256"] as? String,
+              sha.count == 64 else { throw URLError(.cannotParseResponse) }
+        let data:Data
+        var cacheHit = false
+        if let local { data = local }
+        else if let saved = try? cached(digest) { data = saved; cacheHit = true }
+        else if let domain {
+            let showProgress = transfer == nil
+            if showProgress { transfer = "正在下载附件" }
+            defer { if showProgress { transfer = nil } }
+            data = try await blob(domain,aid)
+        }
+        else { throw URLError(.fileDoesNotExist) }
+        guard Self.checksum(data) == digest else { throw URLError(.cannotDecodeContentData) }
+        let output = try invoke("attachment.decrypt",["file_key_b64":key,"sha256":sha,"cipher_b64":data.base64EncodedString()])
+        guard let encoded = output["data_b64"] as? String, let plain = Data(base64Encoded:encoded)
+        else { throw URLError(.cannotDecodeContentData) }
+        if cache != nil {
+            if !cacheHit {
+                try saveCipher(data,digest:digest)
+            }
+            collected?.insert(digest)
+        }
+        return plain
+    }
+
+    var collected:Set<String>?
+    public func openFile(id:String) async throws -> (String,Data) {
         guard let invoke else { throw URLError(.notConnectedToInternet) }
-        let descriptor = try invoke("delivery.attachment",["msg_id":id])
-        guard let domain = descriptor["domain_id"] as? String,
-              let scope = descriptor["relationship_id"] as? String, scope == mediaScope,
+        let revision = generation
+        let history = try invoke("history.attachment",["msg_id":id])
+        let offline = history["attachment"] != nil
+        let op = offline ? "history.attachment" : "delivery.attachment"
+        let descriptor = try invoke(op,["msg_id":id])
+        let domain = descriptor["domain_id"] as? String
+        guard offline || (domain != nil && descriptor["relationship_id"] as? String == mediaScope),
               let att = descriptor["attachment"] as? Object,
               let name = att["filename"] as? String, Self.validFilename(name),
-              let aid = att["attachment_id"] as? String, let key = att["file_key_b64"] as? String,
-              let sha = att["sha256"] as? String, sha.count == 64 else { throw URLError(.cannotParseResponse) }
+              let aid = att["attachment_id"] as? String else { throw URLError(.cannotParseResponse) }
         let queued = try invoke("delivery.queued_blob",["msg_id":id,"attachment_id":aid])
-        let cipher: String
-        if let local = queued["cipher"] as? String {
-            cipher = local
-        } else {
-            cipher = try await blob(domain,aid).base64EncodedString()
-        }
+        let local = (queued["cipher"] as? String).flatMap { Data(base64Encoded:$0) }
+        let raw = try await fetch(att,domain:domain,invoke:invoke,local:local)
+        var data = Data()
+        if att["mime_type"] as? String == "application/vnd.aurum.parts-v1" {
+            guard let manifest = try JSONSerialization.jsonObject(with:raw) as? Object,
+                  let parts = manifest["parts"] as? [Object], (1...25).contains(parts.count),
+                  let length = att["size_bytes"] as? Int, (1...Self.maxFile).contains(length),
+                  parts.count == (length-1)/Self.blockSize+1 else { throw URLError(.cannotParseResponse) }
+            defer { transfer = nil }
+            for (index,part) in parts.enumerated() {
+                try Task.checkCancellation()
+                guard revision == generation else { throw CancellationError() }
+                transfer = "正在读取 · \(index+1)/\(parts.count)"
+                let block = try await fetch(part,domain:domain,invoke:invoke)
+                guard block.count == min(Self.blockSize,length-data.count) else { throw URLError(.cannotDecodeContentData) }
+                data.append(block)
+            }
+            guard data.count == length, Self.checksum(data) == manifest["sha256"] as? String
+            else { throw URLError(.cannotDecodeContentData) }
+        } else { data = raw }
         try Task.checkCancellation()
-        guard scope == mediaScope, let fresh = try invoke("delivery.attachment",["msg_id":id])["attachment"] as? Object,
+        guard revision == generation, let fresh = try invoke(op,["msg_id":id])["attachment"] as? Object,
               fresh["attachment_id"] as? String == aid else { throw ClipError.recipient }
-        let output = try invoke("attachment.decrypt",["file_key_b64":key,"sha256":sha,"cipher_b64":cipher])
-        guard let b64 = output["data_b64"] as? String, let data = Data(base64Encoded:b64) else {
-            throw URLError(.cannotDecodeContentData)
-        }
         return (name,data)
     }
 
@@ -794,7 +959,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
             req.setValue(digest,forHTTPHeaderField:"X-Aurum-Ciphertext-SHA256")
             req.httpBody = upload
         }
-        let (data,response) = try await Self.session.data(for:req)
+        let (data,response) = try await Self.fileSession.data(for:req)
         guard generation == current, !Task.isCancelled else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         if http.statusCode == 401 { registered = false }
@@ -878,6 +1043,7 @@ public struct DeliveryBar: View {
     @State private var showingQueue = false
     @State private var address = ""
 
+    @State private var cancelFailed = false
     public init(relay: AurumZeroPythonRelay) { self.relay = relay }
     public var body: some View {
         HStack {
@@ -887,6 +1053,7 @@ public struct DeliveryBar: View {
             Spacer()
             if relay.awaitingHandshake { Text("等待会话建立") }
             MediaShelfButton(relay:relay)
+            if let transfer = relay.transfer { Text(transfer).monospacedDigit() }
             if relay.pending > 0 {
                 Button { showingQueue = true } label: {
                     Label("待发 \(relay.pending)", systemImage:"tray.and.arrow.up")
@@ -905,6 +1072,26 @@ public struct DeliveryBar: View {
                         Button("完成") { showingQueue = false }
                     }
                     queueOverview
+                    Text("按会话顺序重试。已开始发送的项目可能已送达，无法取消。").font(.caption)
+                    LazyVStack(spacing:12) {
+                        ForEach(relay.items) { item in
+                            VStack(alignment:.leading) {
+                                HStack {
+                                    Label((item.file ? "附件 " : "消息 ") + String(item.id.suffix(8)),systemImage:item.file ? "paperclip" : "bubble.left")
+                                    Spacer()
+                                    Button("重试") { relay.retryPending(item.id) }.disabled(!relay.canRetry)
+                                    if !item.attempted {
+                                        Button("取消发送",role:.destructive) {
+                                            do { try relay.cancelPending(item.id) }
+                                            catch { cancelFailed = true }
+                                        }.disabled(relay.busy)
+                                    }
+                                }
+                                if let cause = relay.problem[item.id] { Text(cause).font(.caption).foregroundStyle(.orange) }
+                            }
+                            Divider()
+                        }
+                    }.alert("未能取消，请刷新投递状态",isPresented:$cancelFailed) { Button("好") {} }
                     if relay.baseURL.isEmpty {
                         Text("返回聊天页，点左侧的连接状态即可设置中继。").font(.callout)
                     } else {

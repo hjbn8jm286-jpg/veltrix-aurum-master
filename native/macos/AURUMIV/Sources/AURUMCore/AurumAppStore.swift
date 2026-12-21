@@ -112,6 +112,7 @@ public final class AurumAppStore: ObservableObject {
         }
         self.vaultRoot = self.dataDirectory
         loadPersistedUIPrefs()
+        isLocked = biometricLockEnabled
         loadProductModePrefs()
     }
 
@@ -244,7 +245,7 @@ public final class AurumAppStore: ObservableObject {
     func configureZeroPythonRelayIfNeeded(bridge: AurumRustBridge) async {
         guard productMode == .vita else { return }
         do {
-            try nativeRelay.attach(endpoint:endpointOverride,engine:{ op,args in
+            try nativeRelay.attach(root:dataDirectory,endpoint:endpointOverride,engine:{ op,args in
                 try bridge.invokeSync(op:op,args:args)
             },refresh:{ [weak self] in
                 guard let self, self.rustBridge === bridge,
@@ -255,6 +256,7 @@ public final class AurumAppStore: ObservableObject {
     }
 
     func applyRustSnapshot(_ snap: [String: Any], fallbackDeviceLabel: String) {
+        let formatter = ISO8601DateFormatter()
         if let idObj = snap["identity"] as? [String: Any] {
             let vid = (idObj["v_id"] as? String) ?? "vid_rust"
             let name = (idObj["display_name"] as? String) ?? "Traveler"
@@ -274,7 +276,7 @@ public final class AurumAppStore: ObservableObject {
             let boundAt: String? = {
                 if let s = bObj["bound_at"] as? String { return s }
                 if let n = bObj["bound_at"] as? NSNumber {
-                    return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: n.doubleValue))
+                    return formatter.string(from: Date(timeIntervalSince1970: n.doubleValue))
                 }
                 return nil
             }()
@@ -308,7 +310,7 @@ public final class AurumAppStore: ObservableObject {
                 let ts: String? = {
                     if let s = m["created_at"] as? String { return s }
                     if let n = m["timestamp"] as? NSNumber {
-                        return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: n.doubleValue))
+                        return formatter.string(from: Date(timeIntervalSince1970: n.doubleValue))
                     }
                     return nil
                 }()
@@ -319,8 +321,8 @@ public final class AurumAppStore: ObservableObject {
                         filename: att["filename"] as? String,
                         mimeType: att["mime_type"] as? String,
                         sizeBytes: att["size_bytes"] as? Int,
-                        chunked: false,
-                        chunkCount: nil
+                        chunked: att["part_count"] != nil,
+                        chunkCount: att["part_count"] as? Int
                     )
                 }()
                 return AurumMessage(
@@ -348,7 +350,7 @@ public final class AurumAppStore: ObservableObject {
                 let created: String? = {
                     if let s = l["created_at"] as? String { return s }
                     if let n = l["created_at"] as? NSNumber {
-                        return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: n.doubleValue))
+                        return formatter.string(from: Date(timeIntervalSince1970: n.doubleValue))
                     }
                     return nil
                 }()
@@ -374,7 +376,7 @@ public final class AurumAppStore: ObservableObject {
                 let created: String? = {
                     if let s = m["created_at"] as? String { return s }
                     if let n = m["created_at"] as? NSNumber {
-                        return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: n.doubleValue))
+                        return formatter.string(from: Date(timeIntervalSince1970: n.doubleValue))
                     }
                     return nil
                 }()
@@ -588,7 +590,13 @@ public final class AurumAppStore: ObservableObject {
                 editingMessage = nil
                 showBanner("消息已编辑")
             } else {
-                var p: [String: Any] = ["text": trimmed]
+                var outgoing = trimmed
+                if zeroPythonMode, let original = replyingTo, original.recalled != true {
+                    let excerpt = (original.text ?? original.attachment?.filename ?? "消息")
+                        .split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ").prefix(120)
+                    outgoing = "> \(excerpt)\n\n\(trimmed)"
+                }
+                var p: [String: Any] = ["text": outgoing]
                 if let r = replyingTo { p["reply_to"] = r.msgId }
                 _ = try await coreInvoke(method: "chat.send_text", params: p)
                 replyingTo = nil
@@ -1098,8 +1106,20 @@ public final class AurumAppStore: ObservableObject {
         }
     }
 
+    public func verifyHistory(_ url:URL, password:String) async {
+        do {
+            try await PortableHistory.verify(url,password:password)
+            showBanner("备份及附件验证通过，未修改当前资料")
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     public func exportEncryptedBackup(passphrase: String, to url: URL) async {
         do {
+            if zeroPythonMode, productMode == .vita, let bridge = rustBridge {
+                try await PortableHistory.export(bridge,relay:nativeRelay,to:url,password:passphrase)
+                showBanner("已导出并验证聊天和附件备份")
+                return
+            }
             _ = try await coreInvoke(method: "backup.export", params: [
                 "backup_passphrase": passphrase,
                 "output_path": url.path,
@@ -1112,6 +1132,12 @@ public final class AurumAppStore: ObservableObject {
 
     public func restoreEncryptedBackup(passphrase: String, from url: URL) async {
         do {
+            if zeroPythonMode, productMode == .vita, let bridge = rustBridge {
+                try await PortableHistory.verify(url,password:passphrase,destination:bridge,relay:nativeRelay)
+                await refreshSnapshot()
+                showBanner("已恢复历史资料。请重新配对后再发送消息。")
+                return
+            }
             _ = try await coreInvoke(method: "backup.restore", params: [
                 "backup_passphrase": passphrase,
                 "input_path": url.path,

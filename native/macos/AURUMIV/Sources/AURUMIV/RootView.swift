@@ -20,7 +20,7 @@ struct RootView: View {
                 vitaShell
             }
 
-            if let banner = store.statusBanner {
+            if !store.isLocked, let banner = store.statusBanner {
                 VStack {
                     Spacer()
                     Text(banner)
@@ -35,7 +35,7 @@ struct RootView: View {
             }
         }
         .alert("提示", isPresented: Binding(
-            get: { store.errorMessage != nil },
+            get: { !store.isLocked && store.errorMessage != nil },
             set: { if !$0 { store.errorMessage = nil } }
         )) {
             Button("好", role: .cancel) { store.errorMessage = nil }

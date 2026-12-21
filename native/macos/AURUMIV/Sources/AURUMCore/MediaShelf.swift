@@ -34,7 +34,7 @@ struct ShelfItem: Identifiable, Equatable {
     init?(_ row: [String:Any]) {
         guard let id = row["id"] as? String, !id.isEmpty,
               let name = row["name"] as? String, AurumZeroPythonRelay.validFilename(name),
-              let n = row["size"] as? Int, (1...15*1024*1024).contains(n),
+              let n = row["size"] as? Int, (1...(row["mime"] as? String == "application/vnd.aurum.parts-v1" ? 100 : 15)*1024*1024).contains(n),
               let ts = row["timestamp"] as? Double, ts.isFinite, ts >= 0, ts < 253402300800,
               let out = row["outgoing"] as? Bool else { return nil }
         self.id = id

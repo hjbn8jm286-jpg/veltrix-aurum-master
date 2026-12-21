@@ -35,6 +35,14 @@ struct AURUMIVApp: App {
                         await store.enterProductMode(store.productMode ?? .vita)
                     }
                 }
+                .onReceive(Timer.publish(every:5,on:.main,in:.common).autoconnect()) { _ in
+                    guard store.biometricLockEnabled, !store.isLocked, !store.isBooting, store.identity != nil else { return }
+                    let keyboard = CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.keyDown)
+                    let pointer = CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.mouseMoved)
+                    let click = CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.leftMouseDown)
+                    let scroll = CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.scrollWheel)
+                    if min(keyboard,pointer,click,scroll) >= 300 { store.lockApp() }
+                }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active { store.nativeRelay.becameActive() }
                     if phase == .background || phase == .inactive {

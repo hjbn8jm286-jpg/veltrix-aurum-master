@@ -19,4 +19,5 @@ python3 scripts/test_packaged_mac.py "$app"
 python3 scripts/mac_tests.py
 python3 scripts/test_delivery.py
 python3 scripts/test_wake_delivery.py
+python3 scripts/test_reliability.py "$app"
 echo "PASS macOS host checks. iPad execution requires a separate run."

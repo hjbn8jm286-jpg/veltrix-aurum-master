@@ -99,6 +99,7 @@ public final class AppStore: ObservableObject {
     @Published public var safetyNumber: String = ""
     public internal(set) var nativeRelay = AurumZeroPythonRelay()
     @Published var mediaTypes = [String:String]()
+    @Published var favorites = Set<String>()
     @Published var files = [String:String]()
     @Published var delivery = [String:String]()
     @Published var readSent = Set<String>()
@@ -203,6 +204,7 @@ public final class AppStore: ObservableObject {
         files = [:]; delivery = [:]; readSent = []
         engine = nil
         clearOperaSession()
+        favorites = []
         messages = []; letters = []; memories = []; timeCapsules = []
         bound = false; peerName = "未绑定"; safetyNumber = ""
         localVid = ""; peerVid = ""; relationshipId = ""
@@ -246,7 +248,7 @@ public final class AppStore: ObservableObject {
             )
             engine = eng
             if mode == .vita {
-                try nativeRelay.attach(endpoint:ProcessInfo.processInfo.environment["AURUM_RELAY_URL"],
+                try nativeRelay.attach(root:stateFile.deletingLastPathComponent(),endpoint:ProcessInfo.processInfo.environment["AURUM_RELAY_URL"],
                     engine:{ op,args in try eng.invoke(op:op,args:args) },
                     refresh:{ [weak self] in try? self?.reloadFromRustCore() })
             }
@@ -280,6 +282,7 @@ public final class AppStore: ObservableObject {
         timeCapsules = []
         productMode = nil
         needsModeChooser = true
+        favorites = []
         messages = []; letters = []; memories = []
         localVid = ""; peerVid = ""; relationshipId = ""
         UserDefaults.standard.removeObject(forKey: "aurum.ios.productMode")
@@ -488,6 +491,14 @@ public final class AppStore: ObservableObject {
         }
     }
 
+    func toggleFavorite(_ id:String) {
+        guard let engine else { return }
+        do {
+            _ = try engine.invoke(op:"message.favorite",args:["msg_id":id,"favorited":!favorites.contains(id)])
+            try reloadFromRustCore()
+        } catch { lastError = "暂时无法更新收藏" }
+    }
+
     public func reloadFromRustCore() throws {
         guard let eng = engine else { throw AurumIOSCoreError.engineClosed }
         let snap = try eng.invoke(op: "core.snapshot")
@@ -541,6 +552,7 @@ public final class AppStore: ObservableObject {
                 mediaTypes[id] = att["mime_type"] as? String
             }
         }
+        favorites = Set(rawMsgs.compactMap { $0["starred"] as? Bool == true ? $0["msg_id"] as? String : nil })
         messages = rawMsgs.compactMap { m in
             guard let id = m["msg_id"] as? String, let text = m["body"] as? String else { return nil }
             let dir: ChatLine.Direction = (m["direction"] as? String) == "out" ? .out : .in
