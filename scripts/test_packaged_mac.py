@@ -23,6 +23,11 @@ def smoke(app):
         env.update(AURUM_MODE='vita', AURUM_DATA_DIR=str(root), AURUM_ZERO_PYTHON='1',
                    AURUM_PASSPHRASE=secrets.token_urlsafe(32), AURUM_DISPLAY_NAME='Local test',
                    AURUM_RELAY_URL='', CFFIXED_USER_HOME=tmp, HOME=tmp)
+        bridge = app / 'Contents/Resources/OperaHost/prisma-opera-bridge'
+        for action in ('create', 'verify'):
+            subprocess.run([bridge, action, root / 'disposable', 'local-fixture-only'],
+                           check=True, cwd=root, env=env, timeout=30, stdout=subprocess.DEVNULL)
+        print('OPERA helper: temporary test container created and verified')
         for attempt in (1, 2):
             marker.unlink(missing_ok=True)
             proc = subprocess.Popen([executable], cwd=root, env=env)

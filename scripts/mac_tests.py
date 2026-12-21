@@ -15,11 +15,21 @@ def run(*args, **kwargs):
     sp.run(args, check=True, cwd=PACKAGE, **kwargs)
 
 
+def run_suite(*args, **kwargs):
+    # SwiftPM on Command Line Tools can exit 0 after linking without running XCTest.
+    result = sp.run(args, cwd=PACKAGE, stdout=sp.PIPE, stderr=sp.STDOUT,
+                    text=True, errors='replace', **kwargs)
+    print(result.stdout, end='', flush=True)
+    result.check_returncode()
+    if not re.search(r'Executed [1-9]\d* tests?[, ]', result.stdout):
+        raise SystemExit('No completed XCTest run was reported')
+
+
 def main(group=None):
     env = dict(os.environ, AURUM_CONTINUUM_LOOPBACK='1')
     if 'AURUM_XCTEST_SOURCE' not in env and sp.run(
             ['xcrun', '--find', 'xctest'], capture_output=True).returncode == 0:
-        run('swift', 'test', '-j', '4', *(['--filter', group] if group else []), env=env)
+        run_suite('swift', 'test', '-j', '4', *(['--filter', group] if group else []), env=env)
         return
     source = Path(env.get('AURUM_XCTEST_SOURCE', ROOT / '.test-tools/xctest')).resolve()
     if not source.exists():
@@ -65,7 +75,7 @@ def main(group=None):
             *files, main_file, *(bd/'AURUMCore.build').glob('*.swift.o'),
             core/'target/release/libaurum_core.a', '-L', xc, '-lXCTest',
             '-Xlinker', '-rpath', '-Xlinker', xc, '-o', exe)
-        run(exe, env=env, timeout=240)
+        run_suite(exe, env=env, timeout=240)
 
 
 if __name__ == '__main__':
