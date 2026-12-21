@@ -1,0 +1,4 @@
+# Python dependencies for the host suite, including PDF round trips.
+cryptography>=44
+Pillow
+pypdf

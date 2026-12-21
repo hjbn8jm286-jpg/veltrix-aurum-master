@@ -21,8 +21,14 @@ Accepted Aurelia `v0.2.0-aurelia` @ `ae77377` (57/57). This branch: `aeternum-0.
 
 ## Quick start
 
+Use Python 3.13 in a virtual environment and Rust stable. The host suite uses
+Pillow to render books and pypdf to check the exported files. The optional
+Apple XCFramework checks require full Xcode and `scripts/build_aurum_xcframework.sh`.
+
 ```bash
-cargo build --release --manifest-path native/crypto-core/Cargo.toml
+python3 -m pip install -r requirements-test.txt
+cargo build --locked --release --manifest-path native/crypto-core/Cargo.toml
+cargo build --locked --release --manifest-path native/aurum-core/Cargo.toml
 mkdir -p native/bin && cp native/crypto-core/target/release/aurum-crypto-core native/bin/
 
 python3 -m unittest discover -s tests -v
