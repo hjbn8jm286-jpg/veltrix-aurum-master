@@ -1,5 +1,7 @@
 # AURUM IV · Aeternum (`0.3.0-aeternum`)
 
+[Studio · macOS 双语纪念册制作工具](Studio/README.md) — 用本地照片和两段中英寄语导出四页 PDF。
+
 > **Among billions, one connection.**  
 > **亿万人海，唯一连接。**
 

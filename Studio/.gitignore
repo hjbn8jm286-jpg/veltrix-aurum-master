@@ -1,0 +1,8 @@
+*
+!.gitignore
+!README.md
+!Create.command
+!album.py
+!example.json
+!requirements.txt
+!test_album.py
