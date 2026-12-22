@@ -1,15 +1,17 @@
-# AURUM IV · CONFLUENTIA 0.9.6 (96)
+# AURUM IV · CONFLUENTIA 0.9.7 (97)
 
 Internal candidate for macOS and iPadOS. Production clearance remains false.
 The application release, the Rust ABI (0.8.0-confluentia), the CIVITAS core lineage
 (0.9.0) and the JUNXIS image version are independent. The Git tag names a historical
 commit. The current workspace includes additional changes.
 
-## 0.9.6 · Calls and handoff
+## 0.9.7 · Calls and handoff
+
+The optional UDP service uses port 49191. On upgrades, move the TURN allocation ceiling down to 49190 before enabling the new listener. Both clients retain the existing end-to-end media cipher. The relay can see network endpoints, lengths and timing. This candidate has not had an independent security review.
 
 This build retries stalled ICE sessions up to twice while the authenticated WSS connection remains open. Each retry has a separate generation. The first retry uses TURN over TCP, then the second tries TURN over UDP and TCP. Changing networks can also close WSS, which requires reconnecting and placing a new call. The video sender limits the encoder bitrate on TURN and WSS. Resolution and frame rate depend on queue delay, loss and encoder load. A 1080p30 target does not guarantee that throughput on a public network.
 
-Both endpoints can negotiate a WebRTC data channel over ICE after accepting the call. The preferred path is direct UDP, with TURN for restricted networks and WSS for compatibility. Direct connectivity exposes network addresses to the bound peer. Encrypted H.264 and Opus records use the existing application framing. This is a private protocol, without browser RTP interoperability.
+Both endpoints can negotiate a WebRTC data channel over ICE after accepting the call. The client compares measured WebRTC and optional per-call UDP relay delays. WSS remains available during negotiation and recovery. On impaired paths, bounded redundancy may send the same encrypted record over two transports, increasing network usage. Direct connectivity exposes network addresses to the bound peer. Encrypted H.264 and Opus records use the existing application framing. This is a private protocol, without browser RTP interoperability.
 
 Run `bash scripts/build_aurum_xcframework.sh` before building either app. It prepares the Rust library and the pinned [LiveKit WebRTC binary](https://github.com/livekit/webrtc-xcframework). Source archives exclude binary dependencies.
 
@@ -68,7 +70,7 @@ In a VITA chat, select 待发 to see queued messages and letters, attachments, a
 
 Configure the relay through the connection status button. Reopen the same vault and keep the app in the foreground for automatic retry after a network interruption. The local relay regression restarts with 34 messages and one attachment queued, removes the original file before retry and checks each received ID and the downloaded bytes.
 
-## 0.9.6 build and regression checks
+## 0.9.7 build and regression checks
 
 Apple Silicon Mac, Apple Command Line Tools or Xcode, Swift 6.3, Rust with Cargo and Python 3.13. Run from the project root.
 
@@ -82,9 +84,9 @@ bash scripts/check_macos.sh
 
 This builds both helpers from the local sources, generates the three ARM64 FFI slices and builds and starts the app with isolated data. It checks the Rust, Python and Mac test suites plus three local relay scenarios. The initial run needs network access for missing dependencies. Without Xcode, mac_tests.py uses a pinned Swift corelibs XCTest checkout. Set AURUM_XCTEST_SOURCE to an existing checkout at that revision to reuse it. The iPad peer case requires Xcode and an iPad simulator and runs separately via scripts/test_apple_delivery.py after a simulator-ready build is prepared.
 
-The reliability test uses an isolated temporary vault and terminates only its own test process and Release app instances. It exercises an interrupted 100 MiB transfer, 50 network cycles, 1,000 consecutive sends, offline migration and byte comparison. Run it separately with `python3 scripts/test_reliability.py "dist/candidates/0.9.6-96/AURUM IV.app"`.
+The reliability test uses an isolated temporary vault and terminates only its own test process and Release app instances. It exercises an interrupted 100 MiB transfer, 50 network cycles, 1,000 consecutive sends, offline migration and byte comparison. Run it separately with `python3 scripts/test_reliability.py "dist/candidates/0.9.7-97/AURUM IV.app"`.
 
-For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `dist/candidates/0.9.6-96/AURUM IV.app`. Both shell commands accept a fresh .app path as their first argument for repeated builds. Existing bundles are preserved. Set AURUM_CARGO_OFFLINE=1 for cached Rust dependencies. This private build is for testing. The OPERA helper uses test-policy containers. Production clearance stays off.
+For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `dist/candidates/0.9.7-97/AURUM IV.app`. Both shell commands accept a fresh .app path as their first argument for repeated builds. Existing bundles are preserved. Set AURUM_CARGO_OFFLINE=1 for cached Rust dependencies. This private build is for testing. The OPERA helper uses test-policy containers. Production clearance stays off.
 
 ## Foreground delivery and pairing in 0.8.7
 

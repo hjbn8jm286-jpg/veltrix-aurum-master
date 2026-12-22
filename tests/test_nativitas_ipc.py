@@ -83,7 +83,7 @@ class TestNativitasCoreIPC(unittest.TestCase):
 
                 # Diagnostics verify zero WebView / zero localhost HTTP UI
                 diag = p.call("diagnostics.get")
-                self.assertEqual(diag["version"], "0.9.6-confluentia")
+                self.assertEqual(diag["version"], "0.9.7-confluentia")
                 self.assertIn(diag["code_name"], ("NATIVITAS", "UNIFICATIO", "CONFLUENTIA"))
                 self.assertFalse(diag["localhost_http_ui_server"])
                 self.assertFalse(diag["webview_used"])

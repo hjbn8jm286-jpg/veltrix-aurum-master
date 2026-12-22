@@ -32,7 +32,8 @@ import Network
         guard let raw = env["AURUM_LAB_URL"],let url = URL(string:raw),let token = env[key],
               let secret = env["AURUM_LAB_SESSION"],env["AURUM_CONTINUUM_LOOPBACK"] == "1"
         else { throw URLError(.badURL) }
-        route.relayOnly = env["FORCE"] == "turn"
+        route.preferDatagrams = env["FORCE"] == "udp"
+        route.relayOnly = env["FORCE"] == "turn" || route.preferDatagrams
         route.allowRTC = env["FORCE"] != "wss"
         bridge.setMuted(true)
         let session:URLSession?=nil
@@ -96,10 +97,14 @@ import Network
         try startVideo()
         try await until { bridge.remotePreviewImage != nil }
         Self.mark("rx video")
+        let start = ContinuousClock.now
+        all = 0; decoded = 0; mid = 0; low = 0; worst = .zero; last = start
+        let baseRTC = route.rtcVideo, baseWSS = route.wssVideo, baseUDP = route.udpVideo
         for _ in 0..<110 {
             let path = monitor.currentPath
             let access = path.usesInterfaceType(.cellular) ? "cellular" : (path.usesInterfaceType(.wifi) ? "wifi" : "other")
-            Self.mark("\(access) \(route.mediaPath) rx=\(route.rtc?.received ?? 0) tx=\(route.rtc?.sent ?? 0) frames=\(all) fhd=\(decoded) gap=\(worst) "+bridge.qualityLine)
+            worst = max(worst,(last ?? start).duration(to:.now))
+            Self.mark("\(access) \(route.mediaPath) rx=\(route.rtc?.received ?? 0) tx=\(route.rtc?.sent ?? 0) frames=\(all) fhd=\(decoded) mid=\(mid) low=\(low) gap=\(worst) time=\(start.duration(to:.now)) rtc=\(route.rtcVideo-baseRTC) wss=\(route.wssVideo-baseWSS) udp=\(route.udpVideo-baseUDP) backup=\(route.backupCount) "+bridge.qualityLine)
             try await Task.sleep(for:.seconds(1))
             if !bridge.active { break }
         }
@@ -129,16 +134,16 @@ import Network
         for n in 0..<17 {
             try await Task.sleep(for:.seconds(1))
             print("setup",n,b.route.mediaPath,b.route.rtc?.sent ?? -1,b.route.rtc?.received ?? -1,b.all,b.bridge.qualityLine);fflush(stdout)
-            if (b.route.rtc?.received ?? 0)>5 || env["FORCE"]=="wss" && b.all>1 {break}
+            if b.route.udpVideo > 5 || (env["FORCE"] != "udp" && (b.route.rtc?.received ?? 0)>5) || env["FORCE"]=="wss" && b.all>1 {break}
         }
         b.all=0;b.decoded=0;b.mid=0;b.low=0;b.worst = .zero
         let start = ContinuousClock.now
         b.last = start
-        let oldRTC = b.route.rtcVideo, oldWSS = b.route.wssVideo
+        let oldRTC = b.route.rtcVideo, oldWSS = b.route.wssVideo, oldUDP = b.route.udpVideo
         for i in 1...(Int(env["SPAN"] ?? "12") ?? 12) {
             try await Task.sleep(for:.seconds(1))
             b.worst = max(b.worst,(b.last ?? start).duration(to:.now))
-            print(i,b.all,b.decoded,b.mid,b.low,b.worst,b.bridge.qualityLine,b.route.mediaPath,b.route.rtc?.sent ?? -1,b.route.rtc?.received ?? -1,b.route.rtc?.dropped ?? -1,"video",b.route.rtcVideo-oldRTC,b.route.wssVideo-oldWSS,"retry",b.route.rtc?.attempt ?? 0,"elapsed",start.duration(to:.now));fflush(stdout)
+            print(i,b.all,b.decoded,b.mid,b.low,b.worst,b.bridge.qualityLine,b.route.mediaPath,b.route.rtc?.sent ?? -1,b.route.rtc?.received ?? -1,b.route.rtc?.dropped ?? -1,"video",b.route.rtcVideo-oldRTC,b.route.wssVideo-oldWSS,"retry",b.route.rtc?.attempt ?? 0,"udp",b.route.udpVideo-oldUDP,"backup",b.route.backupCount,"elapsed",start.duration(to:.now));fflush(stdout)
         }
         await b.route.hangUp()
         await a.route.disconnect(); await b.route.disconnect()

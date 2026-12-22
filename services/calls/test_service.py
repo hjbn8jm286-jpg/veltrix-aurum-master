@@ -14,6 +14,43 @@ from websockets.exceptions import ConnectionClosed
 from server import Room
 
 
+class TestUDP(unittest.TestCase):
+    def test_forwarding_and_expiry(self):
+        import hmac,base64
+        from unittest.mock import Mock
+        from server import DatagramRelay
+        relay = DatagramRelay()
+        wire = Mock()
+        relay.connection_made(wire)
+        a,b = [base64.b64decode(relay.issue()) for _ in range(2)]
+        def packet(user,n,value):
+            body = user[:8]+n.to_bytes(8,'big')+value
+            return body+hmac.digest(user[8:],b'U'+body,'sha256')
+        for port,user in enumerate((a,b),1):
+            addr = ('127.0.0.1',port)
+            relay.datagram_received(packet(user,1,bytes([0,1])),addr)
+            challenge, target = wire.sendto.call_args.args
+            self.assertEqual(target,addr)
+            self.assertEqual(challenge[16],3)
+            self.assertIsNone(relay.routes[user[:8]]['addr'])
+            relay.datagram_received(packet(user,2,challenge[16:-32]),addr)
+            self.assertEqual(relay.routes[user[:8]]['addr'],addr)
+        wire.reset_mock()
+        relay.datagram_received(packet(b,3,bytes([0,9])),('127.0.0.1',2))
+        raw,dst = wire.sendto.call_args.args
+        self.assertEqual(dst,('127.0.0.1',1))
+        self.assertEqual(raw[16:-32],bytes([0,9]))
+        self.assertEqual(raw[-32:],hmac.digest(a[8:],b'D'+raw[:-32],'sha256'))
+        relay.datagram_received(packet(b,3,bytes([0,9])),('127.0.0.1',3))
+        relay.datagram_received(packet(b,4,bytes([0,10]))[:-32]+bytes(32),('127.0.0.1',3))
+        relay.datagram_received(packet(b,3,bytes(1201)),('127.0.0.1',3))
+        relay.routes[a[:8]]['active'] -= 6
+        relay.datagram_received(packet(b,4,bytes([0,11])),('127.0.0.1',2))
+        relay.routes.clear()
+        relay.datagram_received(packet(b,5,b'ee'),('127.0.0.1',2))
+        wire.sendto.assert_called_once()
+
+
 class TestRoom(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()

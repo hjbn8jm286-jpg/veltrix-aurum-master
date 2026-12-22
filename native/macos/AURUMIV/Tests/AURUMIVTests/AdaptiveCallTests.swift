@@ -81,6 +81,78 @@ final class AdaptiveCallTests: XCTestCase {
         XCTAssertTrue(health.accept(3,rtt:.milliseconds(400),relayed:true))
     }
 
+    func testBackupBudgetReservesVoiceAndLimitsBursts() {
+        var budget = BackupBudget()
+        let now = ContinuousClock.now
+        XCTAssertFalse(budget.take(16384,video:true,now:now))
+        XCTAssertTrue(budget.take(15360,video:true,now:now))
+        XCTAssertFalse(budget.take(1,video:true,now:now))
+        XCTAssertTrue(budget.take(1024,video:false,now:now))
+        XCTAssertFalse(budget.take(1,video:false,now:now))
+        XCTAssertTrue(budget.take(4800,video:false,now:now + .milliseconds(100)))
+        XCTAssertFalse(budget.take(1,video:false,now:now + .milliseconds(100)))
+        XCTAssertFalse(budget.take(16385,video:false,now:now + .seconds(10)))
+    }
+
+    func testAuthenticatedRecordWindowIsBounded() {
+        var seen = RecentRecords()
+        let first = Data([0])
+        XCTAssertFalse(seen.contains(first))
+        seen.remember(first)
+        for _ in 0..<200 { seen.remember(first) }
+        for n in 1..<192 { seen.remember(Data([UInt8(n)])) }
+        XCTAssertTrue(seen.contains(first))
+        seen.remember(Data([192]))
+        XCTAssertFalse(seen.contains(first))
+        XCTAssertTrue(seen.contains(Data([1])))
+        let big = Data(count:16385)
+        seen.remember(big)
+        XCTAssertFalse(seen.contains(big))
+    }
+
+    func testDatagramReassemblyAndExpiry() throws {
+        let payload = Data((0..<3101).map { UInt8(truncatingIfNeeded:$0) })
+        let pieces = RelayFragments.split(payload,id:17)
+        XCTAssertEqual(pieces.count,3)
+        var reader = RelayFragments()
+        let now = ContinuousClock.now
+        XCTAssertNil(reader.accept(pieces[2],at:now))
+        XCTAssertNil(reader.accept(pieces[2],at:now))
+        XCTAssertNil(reader.accept(pieces[1],at:now))
+        XCTAssertEqual(reader.accept(pieces[0],at:now),payload)
+        XCTAssertNil(reader.accept(pieces[0],at:now))
+        XCTAssertNil(reader.accept(pieces[2],at:now + .milliseconds(300)))
+        XCTAssertNil(reader.accept(pieces[1],at:now + .milliseconds(301)))
+        XCTAssertNil(reader.accept(Data([2,0,0,0,1,0,0,1])))
+        XCTAssertTrue(RelayFragments.split(Data(count:192001),id:2).isEmpty)
+        let single = try XCTUnwrap(RelayFragments.split(Data([7]),id:3).first)
+        XCTAssertEqual(reader.accept(single),Data([7]))
+    }
+
+    func testDatagramWindowBounds() {
+        var window = DatagramWindow()
+        XCTAssertFalse(window.accept(0))
+        XCTAssertTrue(window.accept(200))
+        XCTAssertTrue(window.accept(73))
+        XCTAssertFalse(window.accept(72))
+        XCTAssertFalse(window.accept(73))
+        for n:UInt64 in 201...510 { XCTAssertTrue(window.accept(n)) }
+        XCTAssertFalse(window.accept(200))
+        XCTAssertFalse(window.accept(509))
+    }
+
+    func testRelayHysteresis() {
+        func pick(_ current:Bool,_ udp:Double,_ rtc:Double) -> Bool {
+            RelayChoice.useDatagrams(usable:true,preferred:false,current:current,rtcActive:true,udp:udp,rtc:rtc)
+        }
+        XCTAssertTrue(pick(false,0.4,0.8))
+        XCTAssertFalse(pick(true,0.8,0.4))
+        XCTAssertTrue(pick(true,0.45,0.4))
+        XCTAssertFalse(pick(false,0.4,0.45))
+        XCTAssertFalse(RelayChoice.useDatagrams(usable:false,preferred:true,current:true,
+            rtcActive:false,udp:0.3,rtc:nil))
+    }
+
     func testOpusVoiceBlocks() throws {
         let codec = try XCTUnwrap(CallOpus())
         XCTAssertNil(codec.encode(Data(count:2)))
@@ -120,7 +192,7 @@ final class AdaptiveCallTests: XCTestCase {
         for _ in 0..<10 { budget.observeLink(loss:0,rtt:.milliseconds(40)) }
         XCTAssertEqual(budget.height,1080)
         let high = try XCTUnwrap(budget.reserve(screen:false,elapsed:1))
-        XCTAssertEqual(high.bitRateLimit,2_100_000)
+        XCTAssertEqual(high.bitRateLimit,1_600_000)
         budget.finish(high,success:true,elapsed:.milliseconds(10))
         budget.beginRelay()
         XCTAssertEqual(budget.height,480)

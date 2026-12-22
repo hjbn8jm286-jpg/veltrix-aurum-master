@@ -2,7 +2,36 @@ import Foundation
 import CryptoKit
 import SwiftUI
 
-/// One websocket per installation. The relay forwards opaque ACS1 and SFrame records.
+/// Reserve a bounded amount of backup bandwidth for the same encrypted records.
+/// A busy backup write must never delay a primary send.
+struct BackupBudget {
+    private var credit = 16_384.0
+    private var last = ContinuousClock.now
+    mutating func take(_ bytes:Int, video:Bool, now:ContinuousClock.Instant = .now) -> Bool {
+        let d = last.duration(to:now).components
+        last = now
+        let elapsed = max(0,Double(d.seconds) + Double(d.attoseconds) / 1e18)
+        credit = min(16_384,credit + elapsed * 48_000)
+        guard bytes > 0, Double(bytes) + (video ? 1024 : 0) <= credit else {return false}
+        credit -= Double(bytes)
+        return true
+    }
+}
+
+/// Keep only authenticated ciphertexts, with a fixed entry and byte bound.
+struct RecentRecords {
+    private var ring = [Data?](repeating:nil,count:192)
+    private var seen = Set<Data>()
+    private var next = 0
+    func contains(_ bytes:Data) -> Bool { bytes.count <= 16384 && seen.contains(bytes) }
+    mutating func remember(_ bytes:Data) {
+        guard bytes.count <= 16384,seen.insert(bytes).inserted else {return}
+        if let old = ring[next] { seen.remove(old) }
+        ring[next] = bytes
+        next = (next + 1) % ring.count
+    }
+}
+
 @MainActor public final class InternetCall: ObservableObject {
     public static let shared = InternetCall()
     @Published public private(set) var online = false
@@ -21,12 +50,43 @@ import SwiftUI
     @Published public private(set) var mediaPath = "WSS"
     private(set) var rtc: RTCPath?
     private(set) var rtcVideo = 0, wssVideo = 0
+    private var recent = RecentRecords()
+    private var backup = BackupBudget()
+    private var backupWrite:Task<Void,Never>?
+    private(set) var backupCount = 0
     var relayOnly = false
+    var preferDatagrams = false
+    private var udp: DatagramPath?
+    private var rtcLabel = "WSS"
+    private(set) var udpVideo = 0
+    private func refreshPath() {
+        let useUDP = RelayChoice.useDatagrams(usable:udp?.usable == true,preferred:preferDatagrams,
+            current:mediaPath == "UDP-Relay",rtcActive:rtcLabel != "WSS",
+            udp:udp?.smoothedRTT,rtc:rtc?.smoothedRTT)
+        let next = useUDP ? "UDP-Relay" : rtcLabel
+        guard next != mediaPath else { return }
+        // Switching between two proven relays should not restart the resolution ladder.
+        if next == "WSS" || mediaPath == "WSS" || next == "WebRTC · UDP" || mediaPath == "WebRTC · UDP" {
+            media?.mediaPathReady()
+            media?.videoBudget.beginRelay(rtc:next != "WSS")
+        }
+        mediaPath = next
+    }
     var allowRTC = true
     private static let icePrefix = Data("AURUM-RTC-095:".utf8)
     private func stopRTC() {
         let old = rtc
         rtc = nil
+        udp?.changed = nil
+        udp?.stop()
+        udp = nil
+        udpVideo = 0
+        rtcLabel = "WSS"
+        backupWrite?.cancel()
+        backupWrite = nil
+        backup = BackupBudget()
+        backupCount = 0
+        recent = RecentRecords()
         rtcVideo = 0; wssVideo = 0
         codec = nil
         old?.close()
@@ -39,11 +99,21 @@ import SwiftUI
         rtc = path
         path.route = { [weak self,weak path] value in
             guard let self,let path,self.rtc === path else {return}
-            if self.mediaPath == "WSS" && value != "WSS" { self.media?.mediaPathReady() }
-            if self.mediaPath != value && (value == "WSS" || path.relayed) {
-                self.media?.videoBudget.beginRelay(rtc:value != "WSS")
+            self.rtcLabel = value
+            self.refreshPath()
+        }
+        if (!relayOnly || preferDatagrams),let ticket = grant.datagram,
+           let network = DatagramPath(host:grant.host,ticket:ticket) {
+            udp = network
+            network.changed = { [weak self] in self?.refreshPath() }
+            network.received = { [weak self,weak network] body in
+                guard let self,let network,network === self.udp,!self.recent.contains(body),
+                      let frame = try? self.cipher?.open(packet:body) else {return}
+                self.recent.remember(body)
+                if frame.kind == .videoH264 {self.udpVideo += 1}
+                self.deliver(frame.kind,frame.payload,frame.kid,frame.counter)
             }
-            self.mediaPath = value
+            network.start()
         }
         path.signal = { [weak self,weak path] msg in
             Task { @MainActor in
@@ -54,7 +124,9 @@ import SwiftUI
             }
         }
         path.receive = { [weak self, weak path] body in
-            guard let self,let path,self.rtc === path,let frame=try? self.cipher?.open(packet:body) else {return}
+            guard let self,let path,self.rtc === path,!self.recent.contains(body),
+                  let frame=try? self.cipher?.open(packet:body) else {return}
+            self.recent.remember(body)
             if frame.kind == .videoH264 { self.rtcVideo += 1 }
             self.deliver(frame.kind,frame.payload,frame.kid,frame.counter)
         }
@@ -262,8 +334,31 @@ import SwiftUI
         guard let current, let cipher, data.count <= 190000 else { throw URLError(.dataLengthExceedsMaximum) }
         let voice = (kind == .audioPCM16 && rtc != nil && data.count == 640) ? codec?.encode(data) : nil
         let sealed = try cipher.seal(payload:voice ?? data,kind:kind)
+        let video = kind == .videoH264
+        let canProtect = video || data.count == 640
+        if mediaPath == "UDP-Relay", udp?.send(sealed) == true {
+            if let path = rtc, path.protectMedia, canProtect,
+               backup.take(sealed.count,video:video),
+               case .transmitted = path.send(sealed,video:video) { backupCount += 1 }
+            return sealed
+        }
         switch rtc?.send(sealed,video:kind == .videoH264) {
-        case .transmitted: break
+        case .transmitted:
+            if let path = rtc, path.protectMedia, backupWrite == nil,
+               canProtect, backup.take(sealed.count,video:video) {
+                if udp?.send(sealed) == true {
+                    backupCount += 1
+                    return sealed
+                }
+                backupWrite = Task { [weak self,weak path] in
+                    guard let self,let path,self.rtc === path,self.current == current else {return}
+                    defer { if self.rtc === path { self.backupWrite = nil } }
+                    do {
+                        try await self.write(2,current,sealed)
+                        if self.rtc === path { self.backupCount += 1 }
+                    } catch { /* The primary copy is already on RTC. */ }
+                }
+            }
         case .dropped: throw URLError(.resourceUnavailable)
         default: try await write(2,current,sealed)
         }
@@ -273,7 +368,9 @@ import SwiftUI
         guard data.count > 37, let id = String(data:data[1..<37],encoding:.utf8) else { return }
         let body = Data(data.dropFirst(37))
         if data[0] == 2 {
-            guard id == current, let frame = try? cipher?.open(packet:body) else { return }
+            guard id == current, !recent.contains(body),
+                  let frame = try? cipher?.open(packet:body) else { return }
+            if rtc != nil {recent.remember(body)}
             if frame.kind == .audioPCM16, frame.payload.starts(with:Self.icePrefix),
                let msg = try? JSONDecoder().decode(IceMessage.self,from:frame.payload.dropFirst(Self.icePrefix.count)) {
                 await rtc?.handle(msg)

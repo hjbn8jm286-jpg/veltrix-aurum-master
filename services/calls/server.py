@@ -14,6 +14,72 @@ from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
 
+class DatagramRelay(asyncio.DatagramProtocol):
+    """One active pair. Forward only call-bound authenticated opaque fragments."""
+    def __init__(self):
+        self.routes = {}
+        self.transport = None
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def issue(self):
+        route, key = secrets.token_bytes(8), secrets.token_bytes(32)
+        self.routes[route] = dict(key=key, addr=None, high=-1, seen=set(),
+                                  credit=64000, updated=time.monotonic(), active=0, tx=0)
+        return base64.b64encode(route + key).decode()
+
+    def send(self, tag, dst, payload, addr):
+        dst['tx'] += 1
+        message = tag + dst['tx'].to_bytes(8,'big') + payload
+        mac = hmac.digest(dst['key'], b'D'+message, 'sha256')
+        self.transport.sendto(message+mac,addr)
+
+    def datagram_received(self, packet, addr):
+        if not 50 <= len(packet) <= 1200 or len(self.routes) != 2:
+            return
+        tag = packet[:8]
+        src = self.routes.get(tag)
+        if src is None:
+            return
+        body = packet[:-32]
+        if not hmac.compare_digest(packet[-32:], hmac.digest(src['key'], b'U'+body, 'sha256')):
+            return
+        seq = int.from_bytes(body[8:16], 'big')
+        if seq <= src['high']-128 or seq in src['seen']:
+            return
+        now = time.monotonic()
+        src['credit'] = min(64000, src['credit'] + (now-src['updated'])*375000)
+        src['updated'] = now
+        if src['credit'] < len(packet):
+            return
+        src['credit'] -= len(packet)
+        latest = seq > src['high']
+        src['high'] = max(src['high'], seq)
+        src['seen'].add(seq)
+        if len(src['seen']) > 192:
+            src['seen'] = {n for n in src['seen'] if n > src['high']-128}
+        # A signed request alone does not demonstrate ownership of a return address.
+        if src['addr'] != addr or now-src['active'] >= 5:
+            candidate, challenge, issued = src.get('check',(None,None,-10))
+            if candidate == addr and now-issued < 3 and hmac.compare_digest(body[16:],challenge):
+                src.update(addr=addr,active=now)
+                src.pop('check',None)
+            elif latest and now-issued >= 1.5:
+                challenge = bytes([3])+secrets.token_bytes(16)
+                src['check'] = (addr,challenge,now)
+                self.send(tag,src,challenge,addr)
+            return
+        if body[16] not in (0,1,2):
+            return
+        if latest:
+            src['active'] = now
+        other = next(k for k in self.routes if k != tag)
+        dst = self.routes[other]
+        if dst['addr'] and now-dst['active'] < 5:
+            self.send(other,dst,body[16:],dst['addr'])
+
+
 class Room:
     def __init__(self, config):
         self.users = config['devices']
@@ -26,6 +92,7 @@ class Room:
         self.tokens = {}
         self.turn = config.get("turn")
         self.rtc = set()
+        self.udp = DatagramRelay()
         self.tasks = set()
 
     def spawn(self, task):
@@ -78,6 +145,7 @@ class Room:
 
     async def hangup(self, name):
         if self.live and name in self.live[1:]:
+            self.udp.routes.clear()
             old,self.live = self.live,None
             await self.abort()
             await self.notify(old[1:], 'end '+old[0])
@@ -107,6 +175,8 @@ class Room:
                     user = str(int(time.time()) + 14400) + ":" + secrets.token_hex(12)
                     password = base64.b64encode(hmac.digest(self.turn['secret'].encode(),user.encode(),'sha1')).decode()
                     ice = dict(id=arg,offer=index==0,host=self.turn['host'],user=user,password=password)
+                    if self.udp.transport is not None:
+                        ice['datagram'] = self.udp.issue()
                     await self.notify([peer],'ice '+json.dumps(ice,separators=(',',':')))
         elif cmd=='token':
             if len(arg)==64 and all(c in '0123456789abcdef' for c in arg):
@@ -144,6 +214,7 @@ class Room:
             self.confirmed.add(name)
             if len(self.confirmed)==2:
                 old,self.live,self.pending=self.live,self.pending,None
+                self.udp.routes.clear()
                 self.rtc.clear()
                 await self.notify(self.live[1:],'commit '+arg)
                 if old:
@@ -203,6 +274,7 @@ async def main():
     p.add_argument('--init',action='store_true')
     p.add_argument('--bind',default='127.0.0.1')
     p.add_argument('--port',type=int,default=9443)
+    p.add_argument('--udp',action='store_true')
     p.add_argument('--cert')
     p.add_argument('--key')
     a=p.parse_args()
@@ -222,7 +294,11 @@ async def main():
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version=ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(a.cert,a.key)
-    async with serve(Room(config).client,a.bind,a.port,ssl=ctx,compression=None,
+    room = Room(config)
+    if a.udp:
+        await asyncio.get_running_loop().create_datagram_endpoint(
+            lambda:room.udp,local_addr=(a.bind,49191))
+    async with serve(room.client,a.bind,a.port,ssl=ctx,compression=None,
                      max_size=200000,max_queue=4,write_limit=16384,open_timeout=6,ping_interval=15,origins=[None]) as server:
         print('listening',server.sockets[0].getsockname()[1],flush=True)
         await server.serve_forever()

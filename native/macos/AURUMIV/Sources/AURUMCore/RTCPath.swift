@@ -8,6 +8,7 @@ struct IceGrant: Decodable {
     let user: String
     let password: String
     let offer: Bool
+    let datagram: String?
 }
 
 struct IceMessage: Codable {
@@ -70,6 +71,15 @@ struct RTCRecovery {
     private var connected = false
     private var lastReceive = ContinuousClock.now
     private var paused = false
+    private(set) var smoothedRTT: Double?
+    private var protectUntil = ContinuousClock.now
+    var protectMedia: Bool {
+        available && !paused && (ContinuousClock.now < protectUntil || (smoothedRTT ?? 0) >= 0.28)
+    }
+    private var timeout: Duration {
+        let rtt = smoothedRTT ?? (relayed ? 0.53 : 0.24)
+        return .seconds(min(1.2,max(0.62,1.65*rtt + 0.19)))
+    }
     private var health = RTCRecovery()
     private var lastReply = ContinuousClock.now
     private var pending = [UInt8:ContinuousClock.Instant]()
@@ -129,7 +139,7 @@ struct RTCRecovery {
         if offerer {
             let dc = LKRTCDataChannelConfiguration()
             dc.isOrdered = false
-            dc.maxPacketLifeTime = relayOnly ? 850 : 220
+            dc.maxPacketLifeTime = 240
             guard let channel = pc.dataChannel(forLabel:"aurum-media-v1",configuration:dc) else { shutdownTransport();return }
             attach(channel)
             Task { [weak self] in
@@ -188,18 +198,23 @@ struct RTCRecovery {
 
     private func update() {
         guard available else { route?("WSS");return }
-        route?(paused ? "WSS" : selected)
-        if watchdog != nil {return}
+        if watchdog != nil { route?(paused ? "WSS" : selected);return }
+        // Prove the data path with echoes before moving media off WSS.
+        paused = true
+        route?("WSS")
         lastReceive = .now
         lastReply = .now
         watchdog = Task { [weak self] in
             while !Task.isCancelled {
-                do {try await Task.sleep(for:.milliseconds(250))} catch {return}
+                do {try await Task.sleep(for:.milliseconds(125))} catch {return}
                 guard let self else {return}
                 if self.available {
                     if self.lastReceive.duration(to:.now) > .seconds(4) { self.shutdownTransport();return }
                     // Keep probing while WSS carries media through transient stalls.
-                    let timeout:Duration = self.relayed ? .milliseconds(1650) : .milliseconds(1150)
+                    let timeout = self.timeout
+                    if self.lastReply.duration(to:.now) > timeout / 2 {
+                        self.protectUntil = .now + .seconds(2)
+                    }
                     if !self.paused && self.lastReply.duration(to:.now) > timeout {
                         self.paused = true
                         self.route?("WSS")
@@ -223,7 +238,10 @@ struct RTCRecovery {
     enum Delivery { case transmitted, fallback, dropped }
     func send(_ bytes:Data,video:Bool) -> Delivery {
         guard available,!paused,let pipe,bytes.count <= 65535 else {return .fallback}
-        if video && pipe.bufferedAmount > (relayed ? 24576 : 65536) { dropped += 1;return .dropped }
+        if video && pipe.bufferedAmount > 24_576 {
+            protectUntil = .now + .seconds(2)
+            return .fallback
+        }
         guard pipe.bufferedAmount <= 131072,pipe.sendData(LKRTCDataBuffer(data:bytes,isBinary:true)) else { shutdownTransport();return .fallback }
         sent += 1
         return .transmitted
@@ -238,6 +256,7 @@ struct RTCRecovery {
     private func shutdownTransport() {
         descriptionSet = false
         paused = false
+        smoothedRTT = nil
         health = RTCRecovery()
         pending.removeAll()
         published = false
@@ -268,9 +287,14 @@ struct RTCRecovery {
                     _ = channel.sendData(LKRTCDataBuffer(data:Data([1,id]),isBinary:true))
                 } else if bytes[0] == 1, let start = self.pending.removeValue(forKey:id) {
                     let rtt = start.duration(to:.now)
-                    if rtt < .milliseconds(self.relayed ? 1250 : 950) { self.lastReply = .now }
+                    if rtt < .milliseconds(1100) {
+                        let sample = Double(rtt.components.seconds) + Double(rtt.components.attoseconds) / 1e18
+                        self.smoothedRTT = (self.smoothedRTT ?? sample) * 0.8 + sample * 0.2
+                        self.lastReply = .now
+                    }
                     if self.paused && self.health.accept(id,rtt:rtt,relayed:self.relayed) {
                         self.paused = false
+                        self.protectUntil = .now + .seconds(2)
                         self.update()
                     }
                 }

@@ -6,8 +6,8 @@ from __future__ import annotations
 
 APP_ID = "aurum-iv"
 APP_NAME = "AURUM IV"
-VERSION = "0.9.6-confluentia"
-BUILD_NUMBER = "96"
+VERSION = "0.9.7-confluentia"
+BUILD_NUMBER = "97"
 CODE_NAME = "CONFLUENTIA"
 PROTOCOL_VERSION = "aurum-iv/1"  # legacy ratchet (migration / explicit allow_legacy only)
 PROTOCOL_VERSION_OLM = "aurum-iv/2"  # default: vodozemac Olm session envelopes

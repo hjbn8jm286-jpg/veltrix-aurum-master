@@ -39,7 +39,7 @@ def verify():
         raise ValueError("VITA delivery drift")
     if (IOS / "PrivateMedia.swift").read_bytes() != (MAC / "PrivateMedia.swift").read_bytes():
         raise ValueError("VITA media drift")
-    for name in ("CallOpus.swift","RTCPath.swift", "InternetCall.swift", "CallLink.swift", "AurumCallSignalChannel.swift", "AurumCallMediaBridge.swift", "AurumMicCapture.swift", "RemoteVoice.swift", "CallVideoBudget.swift", "DeviceSync.swift", "PairingPanel.swift", "ClipCamera.swift", "AurumContinuum.swift", "MediaShelf.swift", "ContinuumTrial.swift", "ContinuumTransport.swift", "MediaPath.swift"):
+    for name in ("DatagramPath.swift","CallOpus.swift","RTCPath.swift", "InternetCall.swift", "CallLink.swift", "AurumCallSignalChannel.swift", "AurumCallMediaBridge.swift", "AurumMicCapture.swift", "RemoteVoice.swift", "CallVideoBudget.swift", "DeviceSync.swift", "PairingPanel.swift", "ClipCamera.swift", "AurumContinuum.swift", "MediaShelf.swift", "ContinuumTrial.swift", "ContinuumTransport.swift", "MediaPath.swift"):
         if (IOS / name).read_bytes() != (MAC / name).read_bytes():
             raise ValueError(f"{name} drift")
 

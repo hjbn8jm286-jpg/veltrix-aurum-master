@@ -51,7 +51,7 @@ public final class CallVideoBudget: @unchecked Sendable {
             // A long, steady propagation time does not imply a growing queue.
             // Only give RTC this headroom. Reliable WSS can hide packet loss.
             var pressure = rtt
-            if viaRTC && rtt < .milliseconds(900) {
+            if viaRTC && rtt < .milliseconds(1250) {
                 let baseline = min(floorRTT ?? rtt,rtt)
                 floorRTT = baseline
                 pressure = rtt - baseline
@@ -88,7 +88,7 @@ public final class CallVideoBudget: @unchecked Sendable {
             // Preserve fractional time when a 30 Hz camera feeds the 24 fps tier.
             carry = elapsed <= period * 2 && rate == 24 ? max(0,elapsed + carry - period) : 0
             let slot = Slot(fps: min(fps,[30,24,15][link]), height: target,
-                            bitRateLimit: constrained ? [2_100_000,1_150_000,420_000][max(link,local)] : nil)
+                            bitRateLimit: constrained ? [1_600_000,900_000,420_000][max(link,local)] : nil)
             busy = slot.id
             return slot
         }
