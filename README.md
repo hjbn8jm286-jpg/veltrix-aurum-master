@@ -23,7 +23,7 @@ The authenticated signaling service can lease up to three additional UDP relays.
 
 The optional UDP service uses port 49191. On upgrades, move the TURN allocation ceiling down to 49190 before enabling the new listener. Both clients retain the existing end-to-end media cipher. The relay can see network endpoints, lengths and timing. This candidate has not had an independent security review.
 
-This build retries stalled ICE sessions up to twice while the authenticated WSS connection remains open. Each retry has a separate generation. The first retry uses TURN over TCP, then the second tries TURN over UDP and TCP. Changing networks can also close WSS, which requires reconnecting and placing a new call. The video sender limits the encoder bitrate on TURN and WSS. Resolution and frame rate depend on queue delay, loss and encoder load. A 1080p30 target does not guarantee that throughput on a public network.
+This build retries stalled ICE sessions up to twice while the authenticated WSS connection remains open. Each retry has a separate generation. The first retry uses TURN over TCP, then the second tries TURN over UDP and TCP. With an updated calls relay, established calls request a 12-second grace period for an unexpected WSS loss. The same client can reconnect up to four times within ten seconds of detecting loss, keeping its media state and requesting ICE recovery on a stalled path. Hangup, transfer, process restart, older relays or longer outages can still require redialing. The video sender limits the encoder bitrate on TURN and WSS. Resolution and frame rate depend on queue delay, loss and encoder load. A 1080p30 target does not guarantee that throughput on a public network.
 
 Both endpoints can negotiate a WebRTC data channel over ICE after accepting the call. The client compares measured WebRTC and optional per-call UDP relay delays. WSS remains available during negotiation and recovery. On impaired paths, bounded redundancy may send the same encrypted record over two transports, increasing network usage. Direct connectivity exposes network addresses to the bound peer. Encrypted H.264 and Opus records use the existing application framing. This is a private protocol, without browser RTP interoperability.
 
@@ -102,13 +102,17 @@ The reliability test uses an isolated temporary vault and terminates only its ow
 
 For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `dist/candidates/0.9.9-99/AURUM IV.app`. Both shell commands accept a fresh .app path as their first argument for repeated builds. Existing bundles are preserved. Set AURUM_CARGO_OFFLINE=1 for cached Rust dependencies. This private build is for testing. The OPERA helper uses test-policy containers. Production clearance stays off.
 
+### Mac runtime selection
+
+Default new VITA vaults use embedded Rust. Existing Rust-only VITA vaults also reopen directly under a custom AURUM_DATA_DIR. Existing hybrid vaults use the Python stdio worker and report startup errors instead of silently opening a different identity. A fresh custom root, forced hybrid and OPERA still select Python by default. Explicit Rust overrides remain available. Keep the packaged worker, host Python and dependencies for hybrid use. There is no automatic vault conversion.
+
 ## Foreground delivery and pairing in 0.8.7
 
 In the VITA connection sheet, share an invitation via the system share sheet
 or show its QR code. Import the other party's text or an image containing a
-single invitation. iPad can also import from Photos. Preview and explicitly
+single invitation. iPad can also import from Photos. On supported iPads, choose Scan pairing QR, allow camera access and tap the code. The scanner passes only the QR text to the preview and saves no image. Preview and explicitly
 confirm the identity, then send the reply card back. Verify the safety numbers
-using a trusted channel. No camera scan, contact upload or automatic URL launch.
+using a trusted channel. There is no contact upload or automatic URL launch.
 Relay address sharing is off by default. Selecting the proposed HTTPS address
 requires a separate trust choice. An already configured relay remains in use
 unless changed. The 15-minute card time check is a local convenience, not
@@ -126,8 +130,10 @@ An updated single-process Python relay advertises foreground wake support in
 native pull responses. Authenticated GET /v1/native/wait returns a hint only.
 The wait is capped at six seconds and 32 concurrent waiters per process. A
 local send cancels the idle request. Clients still pull, decrypt and acknowledge
-via the existing durable path. Older relays use periodic polling. A failed hint
-causes a 60-second cooldown. This code has not been deployed to a public relay.
+via the existing durable path. Older relays use periodic polling. A new wait for the
+same device replaces the previous wait and wakes it immediately. At capacity,
+the relay returns a polling hint and clients retry wake after seven seconds.
+A failed hint causes a 60-second cooldown. This code has not been deployed to a public relay.
 Local alerts remain opt-in, generic, quiet-hours aware and coalesced for
 12 seconds. No APNs or VoIP entitlement was added.
 

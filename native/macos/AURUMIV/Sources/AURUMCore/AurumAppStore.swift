@@ -159,12 +159,22 @@ public final class AurumAppStore: ObservableObject {
         dataDirectory = vaultDirectory(for: mode)
         do {
             try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+            let env = ProcessInfo.processInfo.environment
+            func exists(_ name: String) -> Bool {
+                FileManager.default.fileExists(atPath: dataDirectory.appendingPathComponent(name).path)
+            }
+            let hybridVault = exists("device") || exists("relay")
+            // Reopening a Rust-only VITA vault must not create a second identity
+            // just because a custom data root was supplied this time.
+            let nativeVita = mode == .vita && env["AURUM_FORCE_HYBRID"] != "1"
+                && !hybridVault && (env["AURUM_DATA_DIR"] == nil || exists("aurum_rust_state.enc"))
+            let useRust = preferZeroPython || env["AURUM_ZERO_PYTHON"] == "1" || nativeVita
             // Boot marker for dual-instance / demo diagnostics (safe to ignore).
             let marker: [String: String] = [
                 "data_dir": dataDirectory.path,
                 "product_mode": mode.rawValue,
                 "relay_configured": endpointOverride == nil ? "no" : "yes",
-                "zero_python": "\(preferZeroPython || ProcessInfo.processInfo.environment["AURUM_ZERO_PYTHON"] == "1")",
+                "zero_python": "\(useRust)",
             ]
             if let raw = try? JSONSerialization.data(withJSONObject: marker, options: [.sortedKeys]) {
                 try? raw.write(to: dataDirectory.appendingPathComponent(".aurum_boot_marker.json"), options: .atomic)
@@ -176,14 +186,7 @@ public final class AurumAppStore: ObservableObject {
                 secret = try KeychainManager.loadOrCreateVaultSecret(forMode: mode)
             }
             let deviceLabel = Host.current().localizedName ?? "macOS Native"
-            let forceRustEnv = ProcessInfo.processInfo.environment["AURUM_ZERO_PYTHON"] == "1"
-
-            // Existing hybrid vaults must retain their original backend and identity.
-            let env = ProcessInfo.processInfo.environment
-            let freshNative = mode == .vita && env["AURUM_FORCE_HYBRID"] != "1"
-                && env["AURUM_DATA_DIR"] == nil && !FileManager.default.fileExists(atPath: dataDirectory.appendingPathComponent("device").path)
-                && !FileManager.default.fileExists(atPath: dataDirectory.appendingPathComponent("relay").path)
-            if preferZeroPython || forceRustEnv || freshNative {
+            if useRust {
                 try await bootEmbeddedRustCore(secret: secret, displayName: displayName, deviceLabel: deviceLabel)
                 selectedTab = .chat
                 isBooting = false
@@ -207,7 +210,7 @@ public final class AurumAppStore: ObservableObject {
                 applySnapshot(snap)
             } catch {
                 // Demo / multi-instance vaults must not silently fall back to an empty Rust core.
-                if forceHybrid {
+                if forceHybrid || hybridVault {
                     throw error
                 }
                 // Zero-Python resilience: if host Python runtime is absent, seamlessly run on

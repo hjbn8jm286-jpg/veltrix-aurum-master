@@ -130,8 +130,8 @@ class NativeZeroPythonRelayTests(unittest.TestCase):
         }
         wait = self.base + "/v1/native/wait?wait_ms=2500"
         self.assertEqual(_req("GET",self.base+"/v1/native/pull",token=tok_b)["wait_ms_max"],6000)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            result = pool.submit(_req, "GET", wait, token=tok_b)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(_req, "GET", wait, token=tok_b)
             for _ in range(100):
                 with self.engine._native_lock:
                     if ("vid:b","dev_b") in self.engine._native_waiters:
@@ -139,6 +139,9 @@ class NativeZeroPythonRelayTests(unittest.TestCase):
                 time.sleep(.01)
             else:
                 self.fail("waiter not registered")
+            result = pool.submit(_req, "GET", wait, token=tok_b)
+            self.assertEqual(first.result(timeout=1)["state"], "idle")
+            self.assertFalse(result.done())
             _req("POST",self.base+"/v1/native/send",env,token=tok_a)
             self.assertEqual(result.result(timeout=1), {"ok":True,"state":"ready"})
         self.assertFalse(self.engine._native_waiters)
@@ -261,6 +264,43 @@ class NativeZeroPythonRelayTests(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 409)
         down = _req("GET", f"{self.base}/v1/native/attachments/{domain}/att_demo1", token=tok_b)
         self.assertEqual(down, blob)
+
+
+class OfflineWakeTests(unittest.TestCase):
+    def test_capacity_limit_still_returns_poll(self):
+        from aurum_iv.server.engine import AurumRelayEngine
+        with tempfile.TemporaryDirectory() as root:
+            engine = AurumRelayEngine(Path(root))
+            engine._native_slots = threading.BoundedSemaphore(1)
+            with engine._native_slots:
+                self.assertEqual(engine.native_wait('b', 'b', 0, 10)['state'], 'poll')
+            self.assertFalse(engine._native_waiters)
+
+    def test_duplicate_wait_wakes_replacement_and_preserves_durable_mail(self):
+        from aurum_iv.server.engine import AurumRelayEngine
+        with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(2) as pool:
+            engine = AurumRelayEngine(Path(root))
+            for name, peer in [('a','b'), ('b','a')]:
+                engine.native_register(dict(v_id=name, device_id=name, ed25519_b64='AAA=', curve25519_b64='BBB='))
+                engine.native_bind_announce(name, name, dict(domain_id='domain', relationship_id='rel', peer_vid=peer))
+            first = pool.submit(engine.native_wait, 'b', 'b', 0, 2500)
+            for _ in range(100):
+                with engine._native_lock:
+                    if ('b','b') in engine._native_waiters:
+                        break
+                time.sleep(.01)
+            else:
+                self.fail('listener never registered')
+            current = pool.submit(engine.native_wait, 'b', 'b', 0, 2500)
+            self.assertEqual(first.result(1)['state'], 'idle')
+            self.assertFalse(current.done())
+            result = engine.native_send('a','a',dict(msg_id='m', domain_id='domain',
+                sender_vid='a', sender_device_id='a', recipient_vid='b', recipient_device_id='b',
+                protocol='aurum-iv/2', olm_msg_type=0, ciphertext_b64='dGVzdA=='))
+            self.assertEqual(current.result(1)['state'], 'ready')
+            self.assertEqual(engine.native_wait('b','b',0,10)['state'], 'ready')
+            self.assertEqual(engine.native_wait('b','b',result['seq'],10)['state'], 'idle')
+            self.assertFalse(engine._native_waiters)
 
 
 if __name__ == "__main__":

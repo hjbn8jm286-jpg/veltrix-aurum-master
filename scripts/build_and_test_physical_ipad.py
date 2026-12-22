@@ -149,7 +149,7 @@ struct AURUMIVPhysicalApp: App {
         "UILaunchScreen": {},
         "NSBonjourServices": ["_aurum-mirror._tcp"],
         "NSLocalNetworkUsageDescription": "AURUM IV connects directly over local network to your bound partner device for end-to-end encrypted sync and private calls.",
-        "NSCameraUsageDescription": "仅在你主动拍摄短视频或发起私人视频通话时使用相机。",
+        "NSCameraUsageDescription": "仅在你主动扫描配对码、拍摄短视频或发起私人视频通话时使用相机。",
         "NSMicrophoneUsageDescription": "仅在你主动录制语音消息、拍摄短视频或发起私人通话时使用麦克风。",
         "NSFaceIDUsageDescription": "AURUM IV uses Face ID / Touch ID to unlock your private vault.",
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},

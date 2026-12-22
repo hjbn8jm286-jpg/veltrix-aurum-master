@@ -65,6 +65,7 @@ struct CallRouteHold {
     public var onEnded: (()->Void)?
     public var onConnected: (()->Void)?
     private var channel: URLSessionWebSocketTask?
+    private var resumable: String?
     private var reader: Task<Void,Never>?
     private var relation = "", safety = ""
     private var cipher: AurumSFrameCipher?
@@ -213,21 +214,67 @@ struct CallRouteHold {
         socket.resume()
         reader = Task { [weak self] in
             defer { client.finishTasksAndInvalidate() }
-            do {
-                try await socket.send(.string(token))
-                while !Task.isCancelled {
-                    let message = try await socket.receive()
-                    guard let self, self.channel === socket else { return }
-                    switch message {
-                    case .string(let text): try await self.control(text)
-                    case .data(let bytes): try await self.receive(bytes)
-                    @unknown default: throw URLError(.cannotParseResponse)
+            var active = socket
+            var restoring: String?
+            var failures = 0
+            var deadline: Task<Void,Never>?
+            defer { deadline?.cancel() }
+            while !Task.isCancelled {
+                do {
+                    let login = restoring.map { "resume "+$0+" "+token } ?? token
+                    try await active.send(.string(login))
+                    while !Task.isCancelled {
+                        let message = try await active.receive()
+                        guard let self, self.channel === active else { return }
+                        if let id = restoring {
+                            guard self.current == id, case .string(let reply) = message, reply == "resumed "+id else {
+                                await self.disconnect()
+                                return
+                            }
+                            deadline?.cancel()
+                            deadline = nil
+                            restoring = nil
+                            failures = 0
+                            self.online = true
+                            self.line = "已恢复 · 加密通话"
+                            self.rtc?.recoverAfterReconnect()
+                            continue
+                        }
+                        switch message {
+                        case .string(let text): try await self.control(text)
+                        case .data(let bytes): try await self.receive(bytes)
+                        @unknown default: throw URLError(.cannotParseResponse)
+                        }
                     }
+                } catch {
+                    guard let self, self.channel === active else { return }
+                    guard let id = self.current, self.resumable == id, !self.waiting,
+                          self.candidate == nil, failures < 4,
+                          active.closeCode != .normalClosure else {
+                        await self.disconnect()
+                        self.line = "连接中断，请检查服务器与设备凭据（\((error as NSError).code)）"
+                        return
+                    }
+                    if deadline == nil {
+                        deadline = Task { [weak self] in
+                            do { try await Task.sleep(for:.seconds(10)) } catch { return }
+                            guard let self, self.current == id, !self.online else { return }
+                            await self.disconnect()
+                        }
+                    }
+                    self.online = false
+                    self.line = "网络中断，正在恢复通话…"
+                    active.cancel()
+                    failures += 1
+                    do { try await Task.sleep(for:.milliseconds(350 * failures)) } catch { return }
+                    guard self.channel === active, !Task.isCancelled else { return }
+                    guard self.current == id else { await self.disconnect(); return }
+                    restoring = id
+                    active = client.webSocketTask(with:url)
+                    active.maximumMessageSize = 200000
+                    self.channel = active
+                    active.resume()
                 }
-            } catch {
-                guard let self, self.channel === socket else { return }
-                await self.disconnect()
-                self.line = "连接中断，请检查服务器与设备凭据（\((error as NSError).code)）"
             }
         }
     }
@@ -251,7 +298,7 @@ struct CallRouteHold {
         Task { [weak self] in
             guard self?.channel === socket else { return }
             do { try await socket.send(.string(text)) }
-            catch { if self?.channel === socket { await self?.disconnect() } }
+            catch { if self?.channel === socket { socket.cancel() } }
         }
     }
     public func dial() {
@@ -261,7 +308,7 @@ struct CallRouteHold {
         command("dial")
     }
     public func move() {
-        guard current != nil, !waiting else { return }
+        guard online, current != nil, !waiting else { return }
         waiting = true; line = "等待另一台设备接听，当前通话继续"
         command("move")
     }
@@ -277,6 +324,7 @@ struct CallRouteHold {
         onEnded?()
     }
     public func hangUp() async {
+        if !online { await disconnect(); return }
         try? await channel?.send(.string("end"))
         await finish()
     }
@@ -288,6 +336,7 @@ struct CallRouteHold {
     }
     private func clear() {
         stopRTC()
+        resumable = nil
         cipher = nil; current = nil; candidate = nil; authorized = false
         incoming = nil; waiting = false
         line = online ? "通话服务在线" : "离线"
@@ -324,6 +373,8 @@ struct CallRouteHold {
             let offer = AurumCallSignalChannel.Offer(host:id,mediaPort:1,relationshipId:relation,
                 ephemeralPublicB64:c.mine.publicKey.rawRepresentation.base64EncodedString(),directionalKeys:true)
             try await write(0,id,AurumCallSignalChannel.seal(offer:offer,key:signalKey))
+        case "resumable":
+            if current == id { resumable = id }
         case "commit":
             guard let c = candidate, c.id == id, c.confirmed, let key = c.cipher,
                   let media else { throw URLError(.cannotParseResponse) }
@@ -336,6 +387,7 @@ struct CallRouteHold {
                 guard !media.active else { throw URLError(.cancelled) }
                 await media.start(relationshipId:relation,safetyNumber:safety,relay:self)
             }
+            command("hold "+id)
             line = "已接通 · 加密通话"
             media.videoBudget.beginRelay()
             if allowRTC,let voice=CallOpus() {
@@ -360,7 +412,7 @@ struct CallRouteHold {
         AurumCallSignalChannel.deriveSignalKey(relationshipId:relation,safetyNumber:safety)
     }
     private func write(_ type:UInt8,_ id:String,_ packet:Data) async throws {
-        guard let channel else { throw URLError(.notConnectedToInternet) }
+        guard online, let channel else { throw URLError(.notConnectedToInternet) }
         try await channel.send(.data(Data([type])+Data(id.utf8)+packet))
     }
     private func deliver(_ kind:AurumSFrameCipher.MediaKind,_ payload:Data,_ kid:UInt32,_ counter:UInt64) {
@@ -462,7 +514,7 @@ public struct RelaySettings: View {
             Text("互联网通话").font(.headline)
             Text(route.line).font(.callout)
             if route.current != nil { Text(route.mediaPath).font(.caption.monospaced()) }
-            if !route.online {
+            if !route.online && route.current == nil {
                 TextField("wss:// 通话服务器",text:$address).textFieldStyle(.roundedBorder)
                 SecureField("本设备专用凭据",text:$credential).textFieldStyle(.roundedBorder)
                 Button("连接") {

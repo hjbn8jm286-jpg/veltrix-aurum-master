@@ -29,6 +29,8 @@ def smoke(app):
                            check=True, cwd=root, env=env, timeout=30, stdout=subprocess.DEVNULL)
         print('OPERA helper: temporary test container created and verified')
         for attempt in (1, 2):
+            if attempt == 2:
+                env.pop('AURUM_ZERO_PYTHON')
             marker.unlink(missing_ok=True)
             proc = subprocess.Popen([executable], cwd=root, env=env)
             try:
@@ -41,6 +43,8 @@ def smoke(app):
                 else:
                     raise RuntimeError('No app boot marker and vault within 15 seconds')
                 data = json.loads(marker.read_text())
+                if data['zero_python'] != 'true':
+                    raise RuntimeError('Rust-only vault selected Python IPC')
                 if data['product_mode'] != 'vita' or Path(data['data_dir']).resolve() != vault:
                     raise RuntimeError('Incorrect data directory or mode')
                 time.sleep(2)

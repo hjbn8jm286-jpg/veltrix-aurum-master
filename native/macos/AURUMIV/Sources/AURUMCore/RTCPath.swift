@@ -23,6 +23,10 @@ struct IceMessage: Codable {
 
 /// Count adjacent probe replies, including UInt8 rollover. Gaps restart the streak.
 struct RTCRecovery {
+    static func shouldRestartAfterReconnect(attempt: Int, supported: Bool, available: Bool, paused: Bool) -> Bool {
+        supported && attempt < 2 && (paused || !available)
+    }
+
     private var last: UInt8?
     private var count = 0
     private var previousStall: ContinuousClock.Instant?
@@ -113,6 +117,13 @@ struct RTCRecovery {
         }
     }
 
+    func recoverAfterReconnect() {
+        guard let grant, RTCRecovery.shouldRestartAfterReconnect(attempt:attempt,
+            supported:peerSupportsRetry, available:available, paused:paused) else { return }
+        if offerer { retry(grant) }
+        else { signal?(.init(kind:"degraded",value:"",attempt:attempt)) }
+    }
+
     private func retry(_ grant:IceGrant) {
         shutdownTransport()
         attempt += 1
@@ -171,7 +182,7 @@ struct RTCRecovery {
         guard generation == attempt, let pc=peer else {return}
         if message.attempt != nil {peerSupportsRetry = true}
         if message.kind == "degraded" {
-            if offerer && attempt == 0 && peerSupportsRetry { retry(grant) }
+            if offerer && attempt < 2 && peerSupportsRetry { retry(grant) }
             return
         }
         if message.kind == "candidate",let index=message.index {

@@ -4,6 +4,19 @@ import XCTest
 
 final class AurumIOSCoreTests: XCTestCase {
     @MainActor
+    func testCameraPayloadStillRequiresPairingValidation() throws {
+        let raw = #"{"protocol":"aurum-iv/2","v_id":"alice","one_time_key":{}}"#
+        let code = try PairingCard.encode(raw)
+        XCTAssertTrue(PairingCard.isCameraCode(code))
+        XCTAssertNotNil(PairingCard.qr(code))
+        XCTAssertEqual(try PairingCard(code, own:"bob").identity, "alice")
+        XCTAssertThrowsError(try PairingCard(code, own:"alice"))
+        XCTAssertFalse(PairingCard.isCameraCode(raw))
+        XCTAssertFalse(PairingCard.isCameraCode("https://example.org"))
+        XCTAssertFalse(PairingCard.isCameraCode(code + String(repeating:"a",count:16384)))
+    }
+
+    @MainActor
     func testProtectedKeyNeverReplacedOnBackgroundFailure() throws {
         var writes = [String]()
         func save(_ data:Data,_ name:String) { writes.append(name) }

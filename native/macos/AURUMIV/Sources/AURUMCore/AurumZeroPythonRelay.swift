@@ -500,6 +500,12 @@ public final class AurumZeroPythonRelay: ObservableObject {
         let began = ContinuousClock.now
         do {
             let hint = try await request("/v1/native/wait?after=\(cursor)&wait_ms=6000")
+            guard !Task.isCancelled, current == generation else { return false }
+            if hint["state"] as? String == "poll" {
+                fastDelivery = false
+                probeAfter = Date(timeIntervalSinceNow:7)
+                return false
+            }
             guard let state = hint["state"] as? String,
                   state == "ready" || (state == "idle" && ContinuousClock.now - began >= .seconds(1))
             else { throw URLError(.badServerResponse) }

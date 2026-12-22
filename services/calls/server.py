@@ -96,6 +96,8 @@ class Room:
         self.tokens = {}
         self.turn = config.get("turn")
         self.rtc = set()
+        self.resumable = set()
+        self.absent = {}
         self.udp = DatagramRelay()
         self.tasks = set()
         self.nodes = {}
@@ -159,16 +161,20 @@ class Room:
         if not self.push or name not in self.tokens:
             return
         import httpx
+        token = self.tokens[name]
         p = self.push
         host = 'api.sandbox.push.apple.com' if p.get('sandbox') else 'api.push.apple.com'
-        ctx = ssl.create_default_context()
-        ctx.load_cert_chain(p['certificate'], p['key'])
         try:
+            ctx = ssl.create_default_context()
+            ctx.load_cert_chain(p['certificate'], p['key'])
             async with httpx.AsyncClient(http2=True, verify=ctx, timeout=5, trust_env=False) as client:
-                result = await client.post('https://'+host+'/3/device/'+self.tokens[name],
+                result = await client.post('https://'+host+'/3/device/'+token,
                     headers={'apns-push-type':'voip','apns-topic':p['bundle']+'.voip',
                              'apns-expiration':'0','apns-priority':'10'},
                     json={'aps':{},'call':call, 'expires':int(time.time())+25})
+                # Never evict a replacement registered while APNs was in flight.
+                if result.status_code == 410 and self.tokens.get(name) == token:
+                    self.tokens.pop(name, None)
                 if result.status_code != 200:
                     print('APNs rejected', result.status_code, flush=True)
         except (OSError, httpx.HTTPError):
@@ -192,6 +198,8 @@ class Room:
     async def hangup(self, name):
         if self.live and name in self.live[1:]:
             self.reset_routes()
+            self.resumable.clear()
+            self.absent.clear()
             old,self.live = self.live,None
             await self.abort()
             await self.notify(old[1:], 'end '+old[0])
@@ -209,7 +217,11 @@ class Room:
         if len(data)>512:
             return
         cmd,_,arg = data.partition(' ')
-        if cmd == 'rtc':
+        if cmd == 'hold':
+            if self.live and self.live[0] == arg and name in self.live[1:]:
+                self.resumable.add(name)
+                await self.notify([name], 'resumable '+arg)
+        elif cmd == 'rtc':
             if not self.turn or not self.live or arg != self.live[0] or name not in self.live[1:]:
                 return
             if name in self.rtc:
@@ -228,13 +240,13 @@ class Room:
                         ice['datagram'] = self.udp.issue()
                     await self.notify([peer],'ice '+json.dumps(ice,separators=(',',':')))
         elif cmd=='token':
-            if len(arg)==64 and all(c in '0123456789abcdef' for c in arg):
+            if 2 <= len(arg) <= 506 and len(arg)%2 == 0 and all(c in '0123456789abcdef' for c in arg):
                 self.tokens[name]=arg
             elif arg=='clear':
                 self.tokens.pop(name,None)
         elif cmd in ('dial','move'):
             move = cmd=='move'
-            if self.pending or self.ring or bool(self.live)!=move or (move and name not in self.live[1:]):
+            if self.absent or self.pending or self.ring or bool(self.live)!=move or (move and name not in self.live[1:]):
                 return await self.notify([name],'busy')
             if time.monotonic()<self.cooldown.get((name,cmd),0):
                 return await self.notify([name],'busy')
@@ -264,6 +276,8 @@ class Room:
             if len(self.confirmed)==2:
                 old,self.live,self.pending=self.live,self.pending,None
                 self.reset_routes()
+                self.resumable.clear()
+                self.absent.clear()
                 self.rtc.clear()
                 await self.notify(self.live[1:],'commit '+arg)
                 if old:
@@ -273,11 +287,17 @@ class Room:
         elif cmd=='end':
             await self.hangup(name)
 
+    async def expire_resume(self, name, marker, delay=12):
+        await asyncio.sleep(delay)
+        async with self.lock:
+            if self.absent.get(name) is marker:
+                await self.hangup(name)
+
     async def client(self, ws):
         name=None
         try:
             login=await asyncio.wait_for(ws.recv(),5)
-            if not isinstance(login,str) or len(login)>150 or not login.isascii():
+            if not isinstance(login,str) or len(login)>180 or not login.isascii():
                 return
             if login.startswith('edge '):
                 for host, token in self.nodes.items():
@@ -285,14 +305,30 @@ class Room:
                         await self.edge_session(host,ws)
                         break
                 return
+            resume = None
+            if login.startswith('resume ') and login[43:44] == ' ':
+                resume, login = login[7:43], login[44:]
             name=next((n for n,d in self.users.items() if secrets.compare_digest(d['token'],login)),None)
             if not name:
                 return
             async with self.lock:
-                if name in self.sockets:
+                if resume is not None:
+                    if (name not in self.resumable or not self.live or self.live[0] != resume
+                            or self.ring or self.pending):
+                        return
+                    # A route change can strand the old TCP socket until ping timeout.
+                    # Only the authenticated participant in this call can replace it.
+                    old = self.sockets.get(name)
+                    if old is not None:
+                        self.spawn(old.close())
+                    self.absent.pop(name, None)
+                elif name in self.sockets:
                     return
+                elif name in self.absent:
+                    # A new process cannot recover the previous media state.
+                    await self.hangup(name)
                 self.sockets[name]=ws
-                await self.notify([name],'online')
+                await self.notify([name],'resumed '+resume if resume else 'online')
                 if self.ring and name in self.ring[2:]:
                     await self.notify([name],('transfer ' if self.live else 'ring ')+self.ring[0])
             async for message in ws:
@@ -300,6 +336,8 @@ class Room:
                 # but never hold it while a slow receiver drains media.
                 if isinstance(message, bytes) and message[:1] == b'\x02':
                     async with self.lock:
+                        if self.sockets.get(name) is not ws:
+                            return
                         group = self.live
                         if (not group or name not in group[1:] or len(message) <= 37
                                 or message[1:37] != group[0].encode()):
@@ -312,6 +350,8 @@ class Room:
                             self.spawn(target.close())
                 else:
                     async with self.lock:
+                        if self.sockets.get(name) is not ws:
+                            return
                         await self.handle(name,message)
         except (ConnectionClosed,TimeoutError):
             pass
@@ -319,7 +359,11 @@ class Room:
             async with self.lock:
                 if self.sockets.get(name) is ws:
                     self.sockets.pop(name)
-                    if not self.ring or name not in self.ring[2:]:
+                    if (name in self.resumable and self.live and name in self.live[1:]
+                            and not self.pending and not self.ring and ws.close_code != 1000):
+                        marker = self.absent[name] = object()
+                        self.spawn(self.expire_resume(name, marker))
+                    elif not self.ring or name not in self.ring[2:]:
                         await self.hangup(name)
 
 

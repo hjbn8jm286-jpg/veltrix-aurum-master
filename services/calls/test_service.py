@@ -52,6 +52,34 @@ class TestUDP(unittest.TestCase):
         wire.sendto.assert_called_once()
 
 
+class TestPush(unittest.IsolatedAsyncioTestCase):
+    async def test_push_payload_offline(self):
+        self.room=Room({'devices':{}})
+        self.room.tokens['a2']='0'*64
+        self.room.push={'sandbox':True,'bundle':'com.example.aurum',
+                        'certificate':None,'key':None}
+        with patch.object(ssl.SSLContext,'load_cert_chain'), patch('httpx.AsyncClient.post',new_callable=AsyncMock) as post:
+            post.return_value.status_code=200
+            await self.room.wake('a2','synthetic')
+            request=post.await_args
+            self.assertEqual(request.args[0],'https://api.sandbox.push.apple.com/3/device/'+'0'*64)
+            self.assertEqual(request.kwargs['headers']['apns-topic'],'com.example.aurum.voip')
+            self.assertEqual(request.kwargs['headers']['apns-push-type'],'voip')
+            self.assertEqual(request.kwargs['headers']['apns-expiration'],'0')
+            self.assertEqual(set(request.kwargs['json']),{'aps','call','expires'})
+
+            post.return_value.status_code=410
+            await self.room.wake('a2','synthetic')
+            self.assertNotIn('a2',self.room.tokens)
+            await self.room.handle('a2','token '+'1'*80)
+            async def rotate(*args, **kwargs):
+                await self.room.handle('a2','token '+'2'*80)
+                return post.return_value
+            post.side_effect=rotate
+            await self.room.wake('a2','synthetic')
+            self.assertEqual(self.room.tokens['a2'],'2'*80)
+
+
 class TestRoom(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -74,20 +102,6 @@ class TestRoom(unittest.IsolatedAsyncioTestCase):
         await ws.send(self.devices[name]['token'] if name else 'invalid')
         self.assertEqual(await asyncio.wait_for(ws.recv(),3),'online')
         return ws
-
-    async def test_push_payload_offline(self):
-        self.room.tokens['a2']='0'*64
-        self.room.push={'sandbox':True,'bundle':'com.example.aurum',
-                        'certificate':self.cert,'key':self.key}
-        with patch('httpx.AsyncClient.post',new_callable=AsyncMock) as post:
-            post.return_value.status_code=200
-            await self.room.wake('a2','synthetic')
-            request=post.await_args
-            self.assertEqual(request.args[0],'https://api.sandbox.push.apple.com/3/device/'+'0'*64)
-            self.assertEqual(request.kwargs['headers']['apns-topic'],'com.example.aurum.voip')
-            self.assertEqual(request.kwargs['headers']['apns-push-type'],'voip')
-            self.assertEqual(request.kwargs['headers']['apns-expiration'],'0')
-            self.assertEqual(set(request.kwargs['json']),{'aps','call','expires'})
 
     async def test_regional_leases(self):
         from server import DatagramRelay, edge_control

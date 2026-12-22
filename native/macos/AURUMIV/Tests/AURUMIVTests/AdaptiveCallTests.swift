@@ -210,6 +210,18 @@ final class AdaptiveCallTests: XCTestCase {
         XCTAssertTrue(select(true,2830,both:false))
     }
 
+    func testResumePreservesHealthyRoutesAndRetryLimit() {
+        func restart(_ attempt:Int, supported:Bool = true, available:Bool = true, paused:Bool = false) -> Bool {
+            RTCRecovery.shouldRestartAfterReconnect(attempt:attempt, supported:supported,
+                available:available, paused:paused)
+        }
+        XCTAssertFalse(restart(0))
+        XCTAssertTrue(restart(0, available:false))
+        XCTAssertTrue(restart(1, paused:true))
+        XCTAssertFalse(restart(2, paused:true))
+        XCTAssertFalse(restart(0, supported:false, available:false))
+    }
+
     func testRelayHysteresis() {
         func pick(_ current:Bool,_ udp:Double,_ rtc:Double) -> Bool {
             RelayChoice.useDatagrams(usable:true,preferred:false,current:current,rtcActive:true,udp:udp,rtc:rtc)

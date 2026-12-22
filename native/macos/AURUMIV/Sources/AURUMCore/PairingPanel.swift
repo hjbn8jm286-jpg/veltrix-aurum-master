@@ -90,6 +90,10 @@ struct PairingCard {
         return CIContext().createCGImage(scaled,from:scaled.extent)
     }
 
+    static func isCameraCode(_ text: String) -> Bool {
+        text.hasPrefix(prefix) && text.utf8.count <= 16384
+    }
+
     static func readImage(_ bytes: Data) throws -> String {
         guard bytes.count <= 12*1024*1024,
               let src = CGImageSourceCreateWithData(bytes as CFData,nil),
@@ -165,6 +169,8 @@ public struct ConnectionSheet:View {
     @FocusState private var editing:Bool
     let english:Bool
     #if os(iOS)
+    @State private var scanning = false
+    @Environment(\.scenePhase) private var phase
     @State private var photo:PhotosPickerItem?
     #endif
 
@@ -393,6 +399,10 @@ public struct ConnectionSheet:View {
         }
     }
 
+    private var cameraUnavailable: String {
+        tr("无法使用相机，请检查权限或导入图片。","Camera unavailable. Check permission or import an image.")
+    }
+
     private var importPanel:some View {
         VStack(alignment:.leading,spacing:16) {
             Text(tr("粘贴文字，或导入一张配对二维码图片。预览后再决定是否接受。","Paste text or import a QR image. Preview before accepting."))
@@ -409,6 +419,35 @@ public struct ConnectionSheet:View {
                 .accessibilityIdentifier("pair.preview")
             Button { filePicker=true } label:{ Label(tr("从文件导入二维码","Import QR image"),systemImage:"folder") }
             #if os(iOS)
+            #if !targetEnvironment(macCatalyst)
+            Button {
+                editing = false
+                generation = UUID()
+                let token = generation
+                Task {
+                    let allowed = await PairingScanner.permitted()
+                    guard generation == token else { return }
+                    if allowed { scanning = true }
+                    else { hint = cameraUnavailable }
+                }
+            } label: { Label(tr("扫描配对码","Scan pairing QR"),systemImage:"qrcode.viewfinder") }
+            .disabled(importing)
+            .accessibilityIdentifier("pair.scan")
+            .sheet(isPresented:$scanning) {
+                NavigationStack {
+                    PairingScanner { payload in
+                        guard scanning else { return }
+                        scanning = false
+                        if let payload, PairingCard.isCameraCode(payload) { inspect(payload) }
+                        else { hint = tr("未读取到配对码，请重试或导入图片。","No pairing code read. Retry or import an image.") }
+                    }
+                    .navigationTitle(tr("轻点配对二维码","Tap the pairing QR"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button(tr("取消","Cancel")) { scanning = false } }
+                }
+            }
+            .onChange(of:phase) { if $0 != .active { scanning = false } }
+            #endif
             PhotosPicker(selection:$photo,matching:.images) { Label(tr("从相册选择","Choose photo"),systemImage:"photo") }
                 .onChange(of:photo) { item in
                     guard let item else { return }

@@ -1216,6 +1216,8 @@ class AurumRelayEngine:
         key, event = (vid, device_id), threading.Event()
         try:
             with self._native_lock:
+                # A reconnect can outlive the old HTTP client. Keep the newest
+                # wait live and let the superseded request release its slot.
                 old = self._native_waiters.get(key)
                 self._native_waiters[key] = event
                 if old is not None:
