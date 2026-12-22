@@ -12,7 +12,7 @@ import UserNotifications
 /// - `AURUM_RELAY_URL` — shared HTTP relay (e.g. http://127.0.0.1:8790)
 /// - `AURUM_PASSPHRASE` — vault passphrase override (skips shared Keychain; dual-demo safe)
 /// - `AURUM_DISPLAY_NAME` — identity display name
-/// - `AURUM_ZERO_PYTHON=1` — force embedded Rust AurumCoreFFI (no Python IPC)
+/// - `AURUM_ZERO_PYTHON=1` — require embedded Rust for VITA unless hybrid is explicitly forced
 @main
 struct AURUMIVApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -26,7 +26,7 @@ struct AURUMIVApp: App {
                 .preferredColorScheme(store.preferredColorScheme)
                 .frame(minWidth: 900, minHeight: 620)
                 .onReceive(Timer.publish(every:5,on:.main,in:.common).autoconnect()) { _ in
-                    guard store.biometricLockEnabled, !store.isLocked, !store.isBooting, store.identity != nil else { return }
+                    guard store.biometricLockEnabled, !store.isLocked, !store.isBooting, (store.identity != nil || store.operaEngine != nil) else { return }
                     let keyboard = CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.keyDown)
                     let pointer = CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.mouseMoved)
                     let click = CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.leftMouseDown)
@@ -36,7 +36,7 @@ struct AURUMIVApp: App {
                 .onChange(of: scenePhase) { phase in
                     if phase == .active { store.nativeRelay.becameActive() }
                     if phase == .background || phase == .inactive {
-                        if store.biometricLockEnabled && !store.isBooting && store.identity != nil {
+                        if store.biometricLockEnabled && !store.isBooting && (store.identity != nil || store.operaEngine != nil) {
                             store.lockApp()
                         }
                     }

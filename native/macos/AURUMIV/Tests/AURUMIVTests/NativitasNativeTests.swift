@@ -82,6 +82,10 @@ final class NativitasNativeTests: XCTestCase {
         XCTAssertTrue(operaDir.path.contains("/modes/opera"), operaDir.path)
         XCTAssertNotEqual(vitaDir.path, operaDir.path)
         XCTAssertEqual(store.productMode, .opera)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertNil(store.identity)
+        XCTAssertFalse(store.ipc.isRunning)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: operaDir.appendingPathComponent("aurum_rust_state.enc").path))
         XCTAssertTrue(store.messages.isEmpty, "VITA messages must be wiped on OPERA enter")
 
         store.addOperaWork(body: "opera-only")
@@ -195,7 +199,7 @@ final class NativitasNativeTests: XCTestCase {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }
 
-        let engine = OperaEngine(root: base, sealPassphrase: "opera-full-surface-test")
+        let engine = try OperaEngine(root: base, sealPassphrase: "opera-full-surface-test")
         let surface = engine.invoke("surface")
         XCTAssertTrue(surface.contains("runtime=apple-host-opera"), surface)
         XCTAssertTrue(surface.contains("clearance=false"), surface)
@@ -277,7 +281,8 @@ final class NativitasNativeTests: XCTestCase {
 
 
         // Cold reload persistence
-        let engine2 = OperaEngine(root: base, sealPassphrase: "opera-full-surface-test")
+        XCTAssertThrowsError(try OperaEngine(root: base, sealPassphrase: UUID().uuidString))
+        let engine2 = try OperaEngine(root: base, sealPassphrase: "opera-full-surface-test")
         XCTAssertEqual(engine2.state.relPhase, "Active")
         XCTAssertFalse(engine2.state.works.isEmpty)
         XCTAssertFalse(engine2.state.docs.isEmpty)

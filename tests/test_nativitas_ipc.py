@@ -56,6 +56,30 @@ class _IPCProc:
 
 
 class TestNativitasCoreIPC(unittest.TestCase):
+    def test_hybrid_reopen_and_incomplete_identity(self) -> None:
+        import secrets
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            params = dict(data_dir=td, passphrase=secrets.token_hex(), fast_kdf=True)
+
+            def boot():
+                worker = _IPCProc()
+                try:
+                    return worker.call("hello", params)["identity"]
+                finally:
+                    worker.close()
+
+            original = boot()
+            self.assertTrue(original == boot())
+            db = Path(td) / "device" / "aurum_client.sqlite3"
+            with sqlite3.connect(db) as conn:
+                conn.execute("DELETE FROM sealed_kv WHERE namespace='identity' AND key='olm_account'")
+            with self.assertRaisesRegex(RuntimeError, "Incomplete hybrid identity"):
+                boot()
+            with sqlite3.connect(db) as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM sealed_kv WHERE namespace='identity' AND key='olm_account'").fetchone()[0], 0)
+
     def test_stdio_ipc_full_lifecycle_and_zero_http_ui_server(self) -> None:
         with tempfile.TemporaryDirectory(prefix="aurum-ipc-test-") as td:
             p = _IPCProc()

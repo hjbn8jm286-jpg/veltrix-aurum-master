@@ -88,7 +88,7 @@ cat > "$OUT/Contents/Info.plist" <<EOF
   <key>NSHighResolutionCapable</key><true/>
   <key>NSUserNotificationAlertStyle</key><string>banner</string>
   <key>NSCameraUseContinuityCameraDeviceType</key><true/>
-  <key>NSCameraUsageDescription</key><string>AURUM IV 仅在您主动发起 1:1 私人视频通话或拍摄短视频时使用摄像头，绝不后台采集。</string>
+  <key>NSCameraUsageDescription</key><string>AURUM IV 仅在您主动发起 1:1 私人视频通话、拍摄短视频或扫描配对二维码时使用摄像头，绝不后台采集。</string>
   <key>NSMicrophoneUsageDescription</key><string>AURUM IV 仅在您主动发起 1:1 私人通话、录制语音消息或拍摄短视频时使用麦克风。</string>
   <key>NSScreenCaptureUsageDescription</key><string>AURUM IV 仅在您主动开启 1:1 私人通话屏幕共享时采集屏幕画面，经 SFrame 加密发送给唯一连接对象，绝不后台录制。</string>
 </dict>

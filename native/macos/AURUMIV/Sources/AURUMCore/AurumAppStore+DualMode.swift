@@ -107,14 +107,21 @@ extension AurumAppStore {
         let env = ProcessInfo.processInfo.environment
         let passOverride = env["AURUM_PASSPHRASE"]
         if mode == .opera {
-            let sealPass: String
-            if let passOverride, !passOverride.isEmpty {
-                sealPass = passOverride
-            } else {
-                sealPass = (try? KeychainManager.loadOrCreateVaultSecret(forMode: .opera)) ?? UUID().uuidString
+            do {
+                let sealPass: String
+                if let passOverride, !passOverride.isEmpty {
+                    sealPass = passOverride
+                } else {
+                    sealPass = try KeychainManager.loadOrCreateVaultSecret(forMode: .opera)
+                }
+                operaEngine = try OperaEngine(root: dataDirectory, sealPassphrase: sealPass)
+                operaStore = OperaLocalStore(root: dataDirectory, sealPassphrase: sealPass)
+            } catch {
+                errorMessage = error.localizedDescription
+                isBooting = false
+                needsModeChooser = true
+                return
             }
-            operaStore = OperaLocalStore(root: dataDirectory, sealPassphrase: sealPass)
-            operaEngine = OperaEngine(root: dataDirectory, sealPassphrase: sealPass)
             // Prefer full engine state; keep OperaLocalStore as sealed mirror for docs/works/tasks.
             reloadOperaWorkspace()
             selectedOperaTab = .work
@@ -325,18 +332,14 @@ extension AurumAppStore {
         let vita = vaultDirectory(for: .vita)
         let fm = FileManager.default
         try? fm.createDirectory(at: vita, withIntermediateDirectories: true)
-        let legacyMarker = base.appendingPathComponent(".aurum_boot_marker.json")
-        let legacyState = base.appendingPathComponent("aurum_rust_state.enc")
-        let vitaState = vita.appendingPathComponent("aurum_rust_state.enc")
-        guard !fm.fileExists(atPath: vitaState.path) else { return }
-        for name in ["aurum_rust_state.enc", ".aurum_boot_marker.json", "vault.sqlite", "client.sqlite"] {
-            let src = base.appendingPathComponent(name)
-            let dst = vita.appendingPathComponent(name)
-            if fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dst.path) {
-                try? fm.copyItem(at: src, to: dst)
-            }
-        }
-        _ = legacyMarker
-        _ = legacyState
+        // Never copy a legacy state over a populated mode or alongside a hybrid identity.
+        guard let names = try? fm.contentsOfDirectory(atPath: vita.path),
+              Set(names).isSubset(of: [".DS_Store", ".aurum_boot_marker.json"]),
+              let legacy = try? fm.contentsOfDirectory(atPath: base.path),
+              legacy.contains("aurum_rust_state.enc"),
+              Set(legacy).isDisjoint(with: ["device", "relay", "vault.sqlite", "client.sqlite", "aurum_client.sqlite3"])
+        else { return }
+        let state = "aurum_rust_state.enc"
+        try? fm.copyItem(at: base.appendingPathComponent(state), to: vita.appendingPathComponent(state))
     }
 }

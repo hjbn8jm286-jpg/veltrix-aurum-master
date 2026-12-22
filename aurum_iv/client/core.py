@@ -85,6 +85,7 @@ class AurumClient:
         allow_legacy: Optional[bool] = None,
         require_olm: Optional[bool] = None,
         transport: Optional[Any] = None,
+        require_existing_identity: bool = False,
     ):
         self.data_dir = Path(data_dir).resolve()
         self.sdk = VeltrixBridgeContext(self.data_dir)
@@ -115,6 +116,13 @@ class AurumClient:
         self._olm_account_pickle: Optional[str] = None
         self._olm_curve25519_b64: Optional[str] = None
         self._olm_ed25519_b64: Optional[str] = None
+        if require_existing_identity:
+            # The ordinary first-run path regenerates missing keys. Never do that on reopen.
+            account = self.store.get_kv("identity", "account")
+            device = self.store.get_kv("identity", "device_keys")
+            olm = self.store.get_kv("identity", "olm_account") or {}
+            if not (account and device and olm.get("account_pickle") and olm.get("pickle_key_b64")):
+                raise RuntimeError("Incomplete hybrid identity. Restore the original device database.")
         self._load_or_create_identity(display_name=display_name, device_label=device_label, account_seed=account_seed)
         self._init_olm_account()
         if auto_register:

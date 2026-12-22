@@ -474,7 +474,8 @@ class NativeCoreIPCServer:
             raise RuntimeError("passphrase_required_in_hello")
         raw_dir = params.get("data_dir") or str(Path.home() / "Library" / "Application Support" / "AURUM-IV")
         data_dir = Path(raw_dir).expanduser().resolve()
-        self.migrated_from = _migrate_legacy_data_dir_if_needed(data_dir)
+        require_existing = bool(params.get("require_existing_identity"))
+        self.migrated_from = None if require_existing else _migrate_legacy_data_dir_if_needed(data_dir)
         data_dir.mkdir(parents=True, exist_ok=True)
         self.data_dir = data_dir
 
@@ -482,6 +483,10 @@ class NativeCoreIPCServer:
         display_name = params.get("display_name") or "Traveler"
         device_label = params.get("device_label") or "macOS Native"
         scrypt_n = int(params.get("scrypt_n", 2**12 if params.get("fast_kdf") else 2**14))
+
+        existing = require_existing or (data_dir / "device").exists() or (data_dir / "relay").exists()
+        if existing and not (data_dir / "device" / "aurum_client.sqlite3").is_file():
+            raise RuntimeError("Missing hybrid identity database. Refusing to create a replacement.")
 
         if relay_url and str(relay_url).startswith(("http://", "https://")):
             self.client = AurumClient(
@@ -492,6 +497,7 @@ class NativeCoreIPCServer:
                 device_label=device_label,
                 prefer_olm=True,
                 require_olm=True,
+                require_existing_identity=existing,
                 scrypt_n=scrypt_n,
             )
         else:
@@ -505,6 +511,7 @@ class NativeCoreIPCServer:
                 device_label=device_label,
                 prefer_olm=True,
                 require_olm=True,
+                require_existing_identity=existing,
                 scrypt_n=scrypt_n,
                 transport=transport,
             )

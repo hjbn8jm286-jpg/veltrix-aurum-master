@@ -168,9 +168,9 @@ public struct ConnectionSheet:View {
     @AccessibilityFocusState private var headingFocused:Bool
     @FocusState private var editing:Bool
     let english:Bool
-    #if os(iOS)
     @State private var scanning = false
     @Environment(\.scenePhase) private var phase
+    #if os(iOS)
     @State private var photo:PhotosPickerItem?
     #endif
 
@@ -418,8 +418,7 @@ public struct ConnectionSheet:View {
                 .buttonStyle(AurumPrimary()).disabled(importing)
                 .accessibilityIdentifier("pair.preview")
             Button { filePicker=true } label:{ Label(tr("从文件导入二维码","Import QR image"),systemImage:"folder") }
-            #if os(iOS)
-            #if !targetEnvironment(macCatalyst)
+            #if os(macOS) || (os(iOS) && !targetEnvironment(macCatalyst))
             Button {
                 editing = false
                 generation = UUID()
@@ -434,6 +433,16 @@ public struct ConnectionSheet:View {
             .disabled(importing)
             .accessibilityIdentifier("pair.scan")
             .sheet(isPresented:$scanning) {
+                #if os(macOS)
+                PairingScanner(title:tr("将配对二维码放入画面中","Show the pairing QR to the camera"),
+                               cancel:tr("取消","Cancel"), scanning:$scanning) { payload in
+                    guard scanning else { return }
+                    scanning = false
+                    guard let payload else { hint = cameraUnavailable; return }
+                    if PairingCard.isCameraCode(payload) { inspect(payload) }
+                    else { hint = tr("未读取到配对码，请重试或导入图片。","No pairing code read. Retry or import an image.") }
+                }
+                #else
                 NavigationStack {
                     PairingScanner { payload in
                         guard scanning else { return }
@@ -445,9 +454,11 @@ public struct ConnectionSheet:View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button(tr("取消","Cancel")) { scanning = false } }
                 }
+                #endif
             }
             .onChange(of:phase) { if $0 != .active { scanning = false } }
             #endif
+            #if os(iOS)
             PhotosPicker(selection:$photo,matching:.images) { Label(tr("从相册选择","Choose photo"),systemImage:"photo") }
                 .onChange(of:photo) { item in
                     guard let item else { return }

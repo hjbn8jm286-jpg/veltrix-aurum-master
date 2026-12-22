@@ -98,7 +98,8 @@ public final class CoreIPCClient: @unchecked Sendable {
         displayName: String = "Traveler",
         deviceLabel: String = "macOS Native",
         relayURL: String? = nil,
-        fastKDF: Bool = false
+        fastKDF: Bool = false,
+        requireExistingIdentity: Bool = false
     ) async throws -> [String: Any] {
         var params: [String: Any] = [
             "passphrase": passphrase,
@@ -106,6 +107,7 @@ public final class CoreIPCClient: @unchecked Sendable {
             "display_name": displayName,
             "device_label": deviceLabel,
             "fast_kdf": fastKDF,
+            "require_existing_identity": requireExistingIdentity,
         ]
         if let relayURL, !relayURL.isEmpty {
             params["relay_url"] = relayURL
@@ -113,9 +115,10 @@ public final class CoreIPCClient: @unchecked Sendable {
         return try await withCheckedThrowingContinuation { cont in
             queue.async {
                 do {
-                    self.lastHelloParams = params
+                    self.lastHelloParams = nil
                     try self.launchWorkerLocked()
                     let res = try self.callSyncLocked(method: "hello", params: params)
+                    self.lastHelloParams = params.merging(["require_existing_identity": true]) { _, new in new }
                     cont.resume(returning: res)
                 } catch {
                     cont.resume(throwing: error)
@@ -126,6 +129,7 @@ public final class CoreIPCClient: @unchecked Sendable {
 
     public func stop() {
         queue.sync {
+            lastHelloParams = nil
             if let proc = process, proc.isRunning {
                 _ = try? callSyncLocked(method: "shutdown", params: [:])
                 proc.terminate()

@@ -21,7 +21,11 @@ python3 -m venv .venv
 
 ## iPad 锁屏来电
 
-在 Apple Developer 中为独立 App ID 启用 Push Notifications，准备覆盖设备且包含 aps-environment 的描述文件、匹配的签名身份，以及对应的 VoIP 服务证书和私钥。将以下 push 配置加入服务端 JSON 顶层，与 devices 同级。开发环境用 sandbox，生产环境改用 false。证书及密钥须为服务账号可读的 PEM 文件。
+现有 0.9.9 iPadPush.app 的显式标识为 `com.veltrix.aurumiv.candidate094`。内嵌描述文件和签名均为 development，已启用 AurumVoIP 和 voip 后台模式。公网中继已配置 APNs 沙盒。0.9.4 曾在锁屏状态接听成功，0.9.9 和本分支尚未完成真机复测。生产环境需要匹配的发行描述文件、签名权限和生产端配置。
+
+客户端收到 online 后注册 PushKit 令牌。中继对拨号和转接的每个目标都尝试唤醒，即使目标在线、已通过 WSS 收到响铃或转接通知，也会尝试推送。缺少 push 配置或目标令牌时跳过。本分支的令牌轮换保护尚未部署，详见[核对清单](../../docs/VOIP-LOCKSCREEN-CHECKLIST.md)。
+
+如需配置其他构建，在 Apple Developer 中为独立 App ID 启用 Push Notifications，准备覆盖设备且包含 aps-environment 的描述文件、匹配的签名身份，以及对应的 VoIP 服务证书和私钥。将以下 push 配置加入服务端 JSON 顶层，与 devices 同级。开发环境用 sandbox，生产环境改用 false。证书及密钥须为服务账号可读的 PEM 文件。
 
 ```json
 {

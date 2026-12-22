@@ -53,31 +53,75 @@ class TestUDP(unittest.TestCase):
 
 
 class TestPush(unittest.IsolatedAsyncioTestCase):
-    async def test_push_payload_offline(self):
-        self.room=Room({'devices':{}})
-        self.room.tokens['a2']='0'*64
-        self.room.push={'sandbox':True,'bundle':'com.example.aurum',
-                        'certificate':None,'key':None}
-        with patch.object(ssl.SSLContext,'load_cert_chain'), patch('httpx.AsyncClient.post',new_callable=AsyncMock) as post:
-            post.return_value.status_code=200
-            await self.room.wake('a2','synthetic')
-            request=post.await_args
-            self.assertEqual(request.args[0],'https://api.sandbox.push.apple.com/3/device/'+'0'*64)
-            self.assertEqual(request.kwargs['headers']['apns-topic'],'com.example.aurum.voip')
-            self.assertEqual(request.kwargs['headers']['apns-push-type'],'voip')
-            self.assertEqual(request.kwargs['headers']['apns-expiration'],'0')
-            self.assertEqual(set(request.kwargs['json']),{'aps','call','expires'})
+    def setUp(self):
+        self.room = Room({'devices': {}})
+        self.room.tokens['a2'] = '0'*64
+        self.room.push = dict(sandbox=True, bundle='com.example.aurum', certificate=None, key=None)
+        self.enterContext(patch('ssl.create_default_context'))
+        self.client = self.enterContext(patch('httpx.AsyncClient'))
+        self.post = self.client.return_value.__aenter__.return_value.post = AsyncMock()
+        self.post.return_value.status_code = 200
 
-            post.return_value.status_code=410
-            await self.room.wake('a2','synthetic')
-            self.assertNotIn('a2',self.room.tokens)
-            await self.room.handle('a2','token '+'1'*80)
-            async def rotate(*args, **kwargs):
-                await self.room.handle('a2','token '+'2'*80)
-                return post.return_value
-            post.side_effect=rotate
-            await self.room.wake('a2','synthetic')
-            self.assertEqual(self.room.tokens['a2'],'2'*80)
+    async def test_payload_offline(self):
+        for sandbox, host in [(True, 'api.sandbox.push.apple.com'), (False, 'api.push.apple.com')]:
+            self.room.push['sandbox'] = sandbox
+            self.post.reset_mock()
+            with patch('server.time.time', return_value=1000):
+                await self.room.wake('a2', 'synthetic')
+            self.post.assert_awaited_once_with(
+                'https://' + host + '/3/device/' + self.room.tokens['a2'],
+                headers={'apns-topic': 'com.example.aurum.voip', 'apns-push-type': 'voip',
+                         'apns-expiration': '0', 'apns-priority': '10'},
+                json={'aps': {}, 'call': 'synthetic', 'expires': 1025})
+
+    async def test_missing_config_or_registration(self):
+        with patch.object(self.room, 'push', None):
+            await self.room.wake('a2', 'synthetic')
+        await self.room.handle('a2', 'token clear')
+        await self.room.wake('a2', 'synthetic')
+        self.client.assert_not_called()
+
+    async def test_invalid_registration_preserves_previous(self):
+        original = self.room.tokens.copy()
+        for invalid in ('', '0', '000', 'gg', 'AA', '00 0', '0'*508):
+            await self.room.handle('a2', 'token ' + invalid)
+            self.assertEqual(self.room.tokens, original)
+
+    async def test_gone_removes_current_registration(self):
+        self.post.return_value.status_code = 410
+        await self.room.wake('a2', 'synthetic')
+        self.assertNotIn('a2', self.room.tokens)
+
+    async def test_gone_during_rotation(self):
+        await self.room.handle('a2', 'token '+'1'*80)
+
+        async def rotate(*args, **kwargs):
+            await self.room.handle('a2', 'token '+'2'*80)
+            return self.post.return_value
+
+        self.post.return_value.status_code = 410
+        self.post.side_effect = rotate
+        await self.room.wake('a2', 'synthetic')
+        self.assertTrue(self.post.await_args.args[0].endswith('/'+'1'*80))
+        self.assertEqual(self.room.tokens['a2'], '2'*80)
+
+    async def test_transport_failure_retains_registration(self):
+        import httpx
+        self.post.side_effect = httpx.ConnectError('offline')
+        await self.room.wake('a2', 'synthetic')
+        self.post.assert_awaited_once()
+        self.assertIn('a2', self.room.tokens)
+
+    async def test_online_target_gets_ring_and_push(self):
+        self.room.users = {'a2': {'side': 'a'}, 'b1': {'side': 'b'}}
+        target = self.room.sockets['a2'] = AsyncMock()
+        with patch.object(self.room, 'timeout', new_callable=AsyncMock):
+            await self.room.handle('b1', 'dial')
+            await asyncio.gather(*self.room.tasks)
+        call = self.room.ring[0]
+        target.send.assert_awaited_once_with('ring ' + call)
+        self.post.assert_awaited_once()
+        self.assertEqual(self.post.await_args.kwargs['json']['call'], call)
 
 
 class TestRoom(unittest.IsolatedAsyncioTestCase):

@@ -160,15 +160,18 @@ public final class AurumAppStore: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
             let env = ProcessInfo.processInfo.environment
-            func exists(_ name: String) -> Bool {
-                FileManager.default.fileExists(atPath: dataDirectory.appendingPathComponent(name).path)
+            let runtime = try MacRuntime.select(
+                mode: mode, root: vaultRoot, vault: dataDirectory,
+                forceHybrid: env["AURUM_FORCE_HYBRID"] == "1",
+                requireRust: preferZeroPython || env["AURUM_ZERO_PYTHON"] == "1"
+            )
+            if runtime == .opera {
+                activeCoreBackend = "swift-opera"
+                zeroPythonMode = true
+                isBooting = false
+                return
             }
-            let hybridVault = exists("device") || exists("relay")
-            // Reopening a Rust-only VITA vault must not create a second identity
-            // just because a custom data root was supplied this time.
-            let nativeVita = mode == .vita && env["AURUM_FORCE_HYBRID"] != "1"
-                && !hybridVault && (env["AURUM_DATA_DIR"] == nil || exists("aurum_rust_state.enc"))
-            let useRust = preferZeroPython || env["AURUM_ZERO_PYTHON"] == "1" || nativeVita
+            let useRust = runtime == .rust
             // Boot marker for dual-instance / demo diagnostics (safe to ignore).
             let marker: [String: String] = [
                 "data_dir": dataDirectory.path,
@@ -193,30 +196,14 @@ public final class AurumAppStore: ObservableObject {
                 return
             }
 
-            let effectiveRelay = relayURL ?? ProcessInfo.processInfo.environment["AURUM_RELAY_URL"]
-            let forceHybrid = ProcessInfo.processInfo.environment["AURUM_FORCE_HYBRID"] == "1"
-                || ProcessInfo.processInfo.environment["AURUM_DATA_DIR"] != nil
-            do {
-                let snap = try await ipc.start(
-                    passphrase: secret,
-                    dataDir: dataDirectory,
-                    displayName: displayName,
-                    deviceLabel: deviceLabel,
-                    relayURL: effectiveRelay,
-                    fastKDF: fastKDF
-                )
-                zeroPythonMode = false
-                activeCoreBackend = "hybrid-stdio-ipc+rust-xcframework"
-                applySnapshot(snap)
-            } catch {
-                // Demo / multi-instance vaults must not silently fall back to an empty Rust core.
-                if forceHybrid || hybridVault {
-                    throw error
-                }
-                // Zero-Python resilience: if host Python runtime is absent, seamlessly run on
-                // statically linked Rust AurumCoreFFI.xcframework (vodozemac 0.12 Olm + AES-256-GCM).
-                try await bootEmbeddedRustCore(secret: secret, displayName: displayName, deviceLabel: deviceLabel)
-            }
+            let snap = try await ipc.start(
+                passphrase: secret, dataDir: dataDirectory, displayName: displayName,
+                deviceLabel: deviceLabel, relayURL: endpointOverride, fastKDF: fastKDF,
+                requireExistingIdentity: runtime == .hybrid
+            )
+            zeroPythonMode = false
+            activeCoreBackend = "hybrid-stdio-ipc+rust-xcframework"
+            applySnapshot(snap)
             // Bound users land directly on Chat (Chapter 4.1)
             selectedTab = .chat
             _ = ensureTimeCapsuleStore()
@@ -478,6 +465,7 @@ public final class AurumAppStore: ObservableObject {
     }
 
     public func shutdown() {
+        timeCapsuleStore = nil
         nativeRelay.stop()
         diagnosticsJSON = "{}"
         ipc.stop()
@@ -486,6 +474,7 @@ public final class AurumAppStore: ObservableObject {
     }
 
     public func syncNow() async {
+        if productMode == .opera { reloadOperaWorkspace(); return }
         do {
             if zeroPythonMode {
                 await nativeRelay.sync()

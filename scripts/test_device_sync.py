@@ -12,8 +12,8 @@ import sys
 import tempfile
 import time
 from build_and_test_physical_ipad import build_and_sign_ipad_app, IOS_SRC, IOS_HDR, ROOT, release
+from voip_signing import PROBE_BUNDLE as BUNDLE, push_environment
 
-BUNDLE = "com.veltrix.aurumiv.mirrorprobe"
 SERVICE = "_aurum-mirror._tcp"
 
 
@@ -56,7 +56,7 @@ def sign(app,profile,device,bundle):
     assert p["ExpirationDate"] > datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     allowed = p["Entitlements"]["application-identifier"]
     assert allowed in (prefix+".*",prefix+"."+bundle)
-    push = p["Entitlements"].get("aps-environment") if allowed == prefix+"."+bundle and bundle != BUNDLE else None
+    push = push_environment(p, bundle)
     assert device in p["ProvisionedDevices"], "Profile does not list this iPad"
     identities = sp.check_output(["security","find-identity","-v","-p","codesigning"],text=True)
     choices = [hashlib.sha1(der).hexdigest().upper() for der in p["DeveloperCertificates"]]
@@ -65,13 +65,13 @@ def sign(app,profile,device,bundle):
     path = app/"Info.plist"
     info = plistlib.loads(path.read_bytes())
     info.update(CFBundleIdentifier=bundle,CFBundleDisplayName="AURUM Probe" if bundle == BUNDLE else "AURUM "+release.SHORT)
-    if push in ("development","production"):
+    if push:
         info["AurumVoIP"] = True
         info["UIBackgroundModes"] = ["fetch","audio","voip"]
     path.write_bytes(plistlib.dumps(info))
     ent = {"application-identifier":prefix+"."+bundle,"com.apple.developer.team-identifier":team,
            "keychain-access-groups":[prefix+"."+bundle]}
-    if info.get("AurumVoIP"):
+    if push:
         ent["aps-environment"] = push
     with tempfile.TemporaryDirectory() as tmp:
         entitlement = Path(tmp)/"entitlements.plist"

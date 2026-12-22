@@ -185,17 +185,22 @@ public final class OperaEngine: @unchecked Sendable {
     public private(set) var state: Snapshot
     public let prisma: OperaPrismaHostBridge
 
-    public init(root: URL, sealPassphrase: String) {
+    public init(root: URL, sealPassphrase: String) throws {
         self.root = root.appendingPathComponent("opera_engine", isDirectory: true)
         self.sealPassphrase = sealPassphrase
-        try? FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true)
         self.stateURL = self.root.appendingPathComponent("opera_engine.sealed")
         self.prisma = OperaPrismaHostBridge(
             workDir: self.root.appendingPathComponent("prisma_host", isDirectory: true),
             password: "opera-prisma|" + sealPassphrase
         )
         self.state = Snapshot()
-        if let loaded = Self.loadSealed(stateURL, passphrase: sealPassphrase) {
+        if try FileManager.default.contentsOfDirectory(atPath: self.root.path).contains(stateURL.lastPathComponent) {
+            guard let loaded = Self.loadSealed(stateURL, passphrase: sealPassphrase) else {
+                throw NSError(domain: "AURUMIV.Opera", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Could not unlock the existing OPERA workspace. Check the passphrase."
+                ])
+            }
             self.state = loaded
         } else {
             persist()

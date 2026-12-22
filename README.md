@@ -104,7 +104,9 @@ For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `
 
 ### Mac runtime selection
 
-Default new VITA vaults use embedded Rust. Existing Rust-only VITA vaults also reopen directly under a custom AURUM_DATA_DIR. Existing hybrid vaults use the Python stdio worker and report startup errors instead of silently opening a different identity. A fresh custom root, forced hybrid and OPERA still select Python by default. Explicit Rust overrides remain available. Keep the packaged worker, host Python and dependencies for hybrid use. There is no automatic vault conversion.
+VITA uses embedded Rust for empty vaults and existing Rust vaults, including custom `AURUM_DATA_DIR` roots. Existing hybrid vaults still need the packaged stdio worker, host Python and dependencies to preserve their identity and history. There is no automatic conversion or fallback to another identity. Conflicting formats, incomplete vaults and incompatible overrides stop startup.
+
+OPERA normally opens its Swift workspace without starting a messaging core. Explicit EL0 probes can still run Python. `AURUM_FORCE_HYBRID=1` opts either mode into Python on an empty messaging vault or an existing hybrid vault. See [Mac runtime selection and recovery](docs/MAC-PYTHON-RUNTIME.md) for override precedence, legacy layouts and migration limits.
 
 ## Foreground delivery and pairing in 0.8.7
 
@@ -135,7 +137,8 @@ same device replaces the previous wait and wakes it immediately. At capacity,
 the relay returns a polling hint and clients retry wake after seven seconds.
 A failed hint causes a 60-second cooldown. This code has not been deployed to a public relay.
 Local alerts remain opt-in, generic, quiet-hours aware and coalesced for
-12 seconds. No APNs or VoIP entitlement was added.
+12 seconds. Chat wake uses no APNs entitlement. The separately provisioned
+candidate094 iPad call client uses PushKit and CallKit for incoming calls.
 
 Use python3 -B scripts/test_wake_delivery.py for synthetic paired Mac clients
 on one loopback relay. It performs 30 sequential alternating sends without
@@ -231,8 +234,15 @@ The shield in chat has separate opt-in controls for generic notifications and iP
 background fetch. Quiet mode and quiet hours suppress local alerts. The application
 requests system authorization only after explicit opt-in. Neither messages nor sender
 identity appear in the notification. On iPad the system schedules refresh opportunities,
-and protected data must be available. No remote push or VoIP service is configured.
-No alert is guaranteed while the device is locked or the app has been closed.
+and protected data must be available. Chat has no remote push service, so
+chat alerts are not guaranteed while locked or closed.
+
+For calls, the signed 0.9.9 `com.veltrix.aurumiv.candidate094` app has the
+development APNs entitlement and the public call relay is configured for
+sandbox VoIP pushes. Lock-screen answering was confirmed on 0.9.4 only.
+See the [VoIP checklist](docs/VOIP-LOCKSCREEN-CHECKLIST.md) for the pending
+0.9.9 device test and production requirements.
+
 Existing keychain items are never deleted during vault initialization. If an existing
 vault cannot retrieve its key, opening it stops. Do not reset the vault in response.
 
