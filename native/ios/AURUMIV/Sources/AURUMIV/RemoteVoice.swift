@@ -1,6 +1,11 @@
 import AVFoundation
 import Foundation
 
+struct CallAudioOutput {
+    let engine: AVAudioEngine
+    let player: AVAudioPlayerNode
+}
+
 /// 16 kHz, mono, signed PCM16LE. Only authenticated 20 ms packets reach the player.
 @MainActor
 final class RemoteVoice {
@@ -13,6 +18,8 @@ final class RemoteVoice {
     private let offline: Bool
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
+    var captureOutput: (() -> CallAudioOutput?)?
+    private var borrowed = false
     private var pending: Packet?
     private var lastCounter: UInt64?
     private var lastArrival: ContinuousClock.Instant?
@@ -33,10 +40,15 @@ final class RemoteVoice {
               packet.arrival.duration(to: now) <= .milliseconds(100),
               lastCounter.map({ packet.counter > $0 }) ?? true else { return }
         if let prior = lastArrival, prior.duration(to: packet.arrival) > .milliseconds(120) {
+            drain(keepGraph: true)
+        }
+        if engine != nil && (engine?.isRunning != true || (borrowed && player !== captureOutput?()?.player)
+            || (!borrowed && captureOutput?() != nil)) {
             drain()
         }
-        if queued >= 5 || (engine != nil && engine?.isRunning != true) {
-            drain()
+        if queued >= 5 {
+            // Keep a bounded latency. Reuse the current render graph on packet bursts.
+            drain(keepGraph: true)
         }
         if queued == 0 && pending == nil {
             pending = packet
@@ -67,6 +79,12 @@ final class RemoteVoice {
     }
 
     private func open() throws {
+        if !offline, let shared = captureOutput?(), shared.engine.isRunning {
+            borrowed = true
+            engine = shared.engine
+            player = shared.player
+            return
+        }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1) else {
             throw PlaybackError.format
         }
@@ -126,14 +144,17 @@ final class RemoteVoice {
         drain()
     }
 
-    private func drain() {
+    private func drain(keepGraph: Bool = false) {
         generation = UUID()
         watchdog?.cancel()
         watchdog = nil
-        player?.stop()
-        engine?.stop()
-        player = nil
-        engine = nil
+        if !borrowed || player?.engine != nil { player?.stop() }
+        if !keepGraph {
+            if !borrowed { engine?.stop() }
+            player = nil
+            engine = nil
+            borrowed = false
+        }
         queued = 0
         pending = nil
         lastArrival = nil

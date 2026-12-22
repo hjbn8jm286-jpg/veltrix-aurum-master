@@ -192,6 +192,24 @@ final class AdaptiveCallTests: XCTestCase {
         XCTAssertFalse(window.accept(509))
     }
 
+    func testHealthyRelayRequiresSustainedPreferenceAndFailureIsImmediate() {
+        var choice = CallRouteHold()
+        let start = ContinuousClock.now
+        func select(_ winner:Bool, _ ms:Int, current:Bool = false, both:Bool = true, forced:Bool = false) -> Bool {
+            choice.select(udp:winner,currentUDP:current,bothAvailable:both,forced:forced,
+                          now:start.advanced(by:.milliseconds(ms)))
+        }
+        XCTAssertFalse(select(true,0))
+        XCTAssertFalse(select(false,600))
+        XCTAssertFalse(select(true,1300))
+        XCTAssertFalse(select(true,2500))
+        XCTAssertTrue(select(true,2550))
+        XCTAssertTrue(select(false,2800,current:true))
+        XCTAssertFalse(select(false,2810,current:true,both:false))
+        XCTAssertTrue(select(true,2820,forced:true))
+        XCTAssertTrue(select(true,2830,both:false))
+    }
+
     func testRelayHysteresis() {
         func pick(_ current:Bool,_ udp:Double,_ rtc:Double) -> Bool {
             RelayChoice.useDatagrams(usable:true,preferred:false,current:current,rtcActive:true,udp:udp,rtc:rtc)

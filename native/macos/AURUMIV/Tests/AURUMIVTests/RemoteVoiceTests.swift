@@ -4,6 +4,29 @@ import XCTest
 @testable import AURUMCore
 
 final class RemoteVoiceTests: XCTestCase {
+    @MainActor
+    func testDuplexPlaybackDoesNotStopMicrophoneGraph() async throws {
+        let graph = AVAudioEngine()
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate:16000,channels:1))
+        let output = AVAudioPlayerNode()
+        graph.attach(output)
+        graph.connect(output, to:graph.mainMixerNode, format:format)
+        try graph.enableManualRenderingMode(.offline,format:format,maximumFrameCount:2048)
+        try graph.start()
+        defer { graph.stop() }
+        let voice = RemoteVoice(offline:false)
+        voice.captureOutput = { CallAudioOutput(engine:graph,player:output) }
+        for n in 1...8 { voice.receive(.init(bytes:pcm(4000),counter:UInt64(n))) }
+        XCTAssertTrue(output.isPlaying)
+        XCTAssertTrue(graph.isRunning)
+        voice.reset()
+        XCTAssertFalse(output.isPlaying)
+        XCTAssertTrue(graph.isRunning)
+        for n in 10...12 { voice.receive(.init(bytes:pcm(-4000),counter:UInt64(n))) }
+        XCTAssertTrue(output.isPlaying)
+        voice.reset()
+    }
+
     private func pcm(_ n: Int16) -> Data {
         var sample = n.littleEndian
         return Array(repeating: withUnsafeBytes(of: &sample) { Data($0) }, count: 320).reduce(Data(), +)

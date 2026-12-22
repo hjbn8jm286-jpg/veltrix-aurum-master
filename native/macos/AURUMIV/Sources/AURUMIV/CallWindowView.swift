@@ -263,9 +263,11 @@ final class CameraContainerView: NSView, AVCaptureVideoDataOutputSampleBufferDel
     }
 
     private func videoDevices() -> [AVCaptureDevice] {
-        var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera, .externalUnknown]
+        var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
         if #available(macOS 14.0, *) {
-            types.append(.continuityCamera)
+            types += [.external, .continuityCamera]
+        } else {
+            types.append(.externalUnknown)
         }
         let discovery = AVCaptureDevice.DiscoverySession(
             deviceTypes: types,

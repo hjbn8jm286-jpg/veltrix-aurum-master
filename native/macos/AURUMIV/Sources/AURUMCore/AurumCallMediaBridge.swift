@@ -129,6 +129,7 @@ public final class AurumCallMediaBridge: ObservableObject {
 
     public init() {
         voice = RemoteVoice(offline: ProcessInfo.processInfo.environment["AURUM_CONTINUUM_LOOPBACK"] == "1")
+        voice.captureOutput = { [weak micCapture] in micCapture?.playback }
         voice.changed = { [weak self] line in self?.playbackLine = line }
     }
 
@@ -845,6 +846,8 @@ public final class AurumCallMediaBridge: ObservableObject {
     }
 
     private func restartUplink() {
+        // Release the render node before the input route is replaced.
+        if micCapture.playback != nil { voice.reset() }
         captureID = UUID()
         heartbeatTask?.cancel()
         heartbeatTask = nil

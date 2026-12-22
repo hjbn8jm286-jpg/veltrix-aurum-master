@@ -59,7 +59,8 @@ protocol CallMicSource: AnyObject {
 
 @MainActor
 private final class DeviceMicSource: CallMicSource {
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
+    private(set) var output: CallAudioOutput?
     private var tapped = false
     private var observer: NSObjectProtocol?
 
@@ -69,17 +70,45 @@ private final class DeviceMicSource: CallMicSource {
     }
 
     func begin(emit: @escaping @Sendable (Data) -> Void, changed: @escaping @MainActor () -> Void) throws -> String {
-        let input = engine.inputNode
         do {
+            return try startEngine(processVoice:true, emit:emit, changed:changed)
+        } catch {
+            // Release the failed duplex route before trying a plain input. Never retry
+            // after the caller has stopped or muted the microphone.
+            end()
+            engine = AVAudioEngine()
+            return try startEngine(processVoice:false, emit:emit, changed:changed)
+        }
+    }
+
+    private func startEngine(processVoice:Bool, emit: @escaping @Sendable (Data) -> Void,
+                             changed: @escaping @MainActor () -> Void) throws -> String {
+        let input = engine.inputNode
+        if processVoice {
             try input.setVoiceProcessingEnabled(true)
             input.isVoiceProcessingBypassed = false
             input.isVoiceProcessingAGCEnabled = true
-        } catch {
-            // Unsupported routes retain the normal input, with visible status.
         }
         let format = input.outputFormat(forBus: 0)
         guard !tapped, let framer = CallPCMFramer(format: format) else {
             throw CocoaError(.featureUnsupported)
+        }
+        // The voice processor needs a render graph even when the speaker is off.
+        // Feed remote speech through this mixer so it is the echo reference.
+        if output == nil {
+            #if os(macOS)
+            if input.isVoiceProcessingEnabled {
+                // AUVoiceProcessingIO on macOS requires identical client formats on
+                // both buses, including the channel count and the sample rate.
+                engine.connect(engine.mainMixerNode, to: engine.outputNode, format: format)
+            }
+            #endif
+            guard let format = AVAudioFormat(standardFormatWithSampleRate:16000, channels:1)
+            else { throw CocoaError(.featureUnsupported) }
+            let player = AVAudioPlayerNode()
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: format)
+            output = CallAudioOutput(engine:engine, player:player)
         }
         input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.tap(framer, emit))
         tapped = true
@@ -98,7 +127,12 @@ private final class DeviceMicSource: CallMicSource {
     func end() {
         if let observer { NotificationCenter.default.removeObserver(observer); self.observer = nil }
         if tapped { engine.inputNode.removeTap(onBus: 0); tapped = false }
-        if engine.isRunning { engine.stop() }
+        if let output {
+            output.player.stop()
+            if engine.isRunning { engine.stop() }
+            engine.detach(output.player)
+            self.output = nil
+        } else if engine.isRunning { engine.stop() }
     }
 }
 
@@ -112,6 +146,10 @@ public final class AurumMicCapture {
     typealias Authorize = (@escaping @MainActor (Bool) -> Void) -> Void
     private let request: Authorize
     private let source: CallMicSource
+    var playback: CallAudioOutput? {
+        guard state == .running else { return nil }
+        return (source as? DeviceMicSource)?.output
+    }
     private var generation = UUID()
     private var consumer: Task<Void,Never>?
     private var recovery: Task<Void,Never>?

@@ -34,6 +34,25 @@ struct RecentRecords {
     }
 }
 
+/// A healthy route should not change on a single transient probe.
+/// Failed routes and explicit transport preferences bypass the stability interval.
+struct CallRouteHold {
+    private var candidate: Bool?
+    private var since = ContinuousClock.now
+
+    mutating func select(udp: Bool, currentUDP: Bool, bothAvailable: Bool,
+                         forced: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+        guard bothAvailable, !forced, udp != currentUDP else {
+            candidate = nil
+            return udp
+        }
+        if candidate != udp { candidate = udp; since = now }
+        guard since.duration(to:now) >= .milliseconds(1250) else { return currentUDP }
+        candidate = nil
+        return udp
+    }
+}
+
 @MainActor public final class InternetCall: ObservableObject {
     public static let shared = InternetCall()
     @Published public private(set) var online = false
@@ -62,14 +81,18 @@ struct RecentRecords {
     private var udp: DatagramPath?
     private var rtcLabel = "WSS"
     private(set) var udpVideo = 0
+    private var hold = CallRouteHold()
     private func refreshPath() {
         let previous = regions.firstIndex { $0 === udp }
         let best = RegionScore.choose(regions.map { $0.usable ? $0.score.cost : nil },current:previous)
         udp = best.map { regions[$0] }
         if best != previous && mediaPath == "UDP-Relay" { media?.videoBudget.resetBaseline() }
-        let useUDP = RelayChoice.useDatagrams(usable:udp?.usable == true,preferred:preferDatagrams,
+        let winner = RelayChoice.useDatagrams(usable:udp?.usable == true,preferred:preferDatagrams,
             current:mediaPath == "UDP-Relay",rtcActive:rtcLabel != "WSS",
             udp:udp?.score.cost,rtc:rtc?.smoothedRTT)
+        let useUDP = hold.select(udp:winner, currentUDP:mediaPath == "UDP-Relay",
+                                 bothAvailable:udp?.usable == true && rtcLabel != "WSS" && mediaPath != "WSS",
+                                 forced:preferDatagrams)
         let next = useUDP ? "UDP-Relay" : rtcLabel
         guard next != mediaPath else { return }
         // Switching between two proven relays should not restart the resolution ladder.
@@ -90,6 +113,7 @@ struct RecentRecords {
             node.stop()
         }
         regions.removeAll()
+        hold = CallRouteHold()
         udp = nil
         udpVideo = 0
         rtcLabel = "WSS"
