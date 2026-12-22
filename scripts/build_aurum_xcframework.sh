@@ -14,3 +14,4 @@ for platform in aarch64-apple-ios aarch64-apple-ios-sim; do
     --target-dir native/aurum-core/target --lib --crate-type staticlib --target "$platform"
 done
 python3 -B scripts/package_ffi.py
+bash scripts/prepare_rtc.sh

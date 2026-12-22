@@ -3,6 +3,25 @@ import XCTest
 @testable import AURUMCore
 
 final class AdaptiveCallTests: XCTestCase {
+    func testOpusVoiceBlocks() throws {
+        let codec = try XCTUnwrap(CallOpus())
+        XCTAssertNil(codec.encode(Data(count:2)))
+        XCTAssertNil(codec.decode(Data(count:640)))
+        var decoded = 0
+        for i in 0..<12 {
+            let samples = (0..<320).map { Int16(14000 * sin(Double($0 + i * 320) * 0.1)) }
+            let bytes = samples.withUnsafeBytes { Data($0) }
+            let packet = try XCTUnwrap(codec.encode(bytes))
+            XCTAssertLessThan(packet.count,640)
+            if let output = codec.decode(packet) {
+                XCTAssertEqual(output.count,640)
+                XCTAssertTrue(output.contains { $0 != 0 })
+                decoded += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(decoded,10)
+    }
+
     @MainActor
     func testExplicitDeviceAddress() async {
         XCTAssertNotNil(DeviceSync.directEndpoint(" 192.168.1.10:45678 "))

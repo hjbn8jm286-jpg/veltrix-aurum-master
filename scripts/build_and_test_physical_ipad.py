@@ -83,7 +83,8 @@ struct AURUMIVPhysicalApp: App {
         if unsigned_output is None:
             raise ValueError("Probe must have an independent bundle")
         main_swift.write_bytes((ROOT / "scripts/MirrorProbe.swift").read_bytes())
-        swift_files.append(str(ROOT / "scripts/RelayTrial.swift"))
+        trial = "RTCTrial.swift" if os.environ.get("AURUM_RTC_TRIAL") == "1" else "RelayTrial.swift"
+        swift_files.append(str(ROOT / "scripts" / trial))
     if unsigned_output is None and destination.exists():
         shutil.rmtree(destination)
     destination.mkdir(parents=True, exist_ok=False)
@@ -92,6 +93,8 @@ struct AURUMIVPhysicalApp: App {
     cmd = [
         "xcrun", "--sdk", "iphoneos", "swiftc",
         "-O",
+        "-F", str(XC_DIR.parent / "LiveKitWebRTC.xcframework/ios-arm64"),
+        "-framework","LiveKitWebRTC","-Xlinker","-rpath","-Xlinker","@executable_path/Frameworks",
         "-target", "arm64-apple-ios16.0",
         "-sdk", sdk,
         "-I", str(IOS_HDR),
@@ -150,6 +153,10 @@ struct AURUMIVPhysicalApp: App {
     with open(destination / "Info.plist", "wb") as f:
         plistlib.dump(info, f)
 
+    shutil.copyfile(XC_DIR.parent/"LiveKitWebRTC.xcframework/LICENSE",destination/"LiveKitWebRTC-LICENSE.txt")
+    framework = destination / "Frameworks/LiveKitWebRTC.framework"
+    shutil.copytree(XC_DIR.parent/"LiveKitWebRTC.xcframework/ios-arm64/LiveKitWebRTC.framework",framework,
+                    ignore=shutil.ignore_patterns("Headers","Modules","_CodeSignature"))
     if unsigned_output is not None:
         shutil.rmtree(tmp, ignore_errors=True)
         return
@@ -166,6 +173,7 @@ struct AURUMIVPhysicalApp: App {
     with open(ent_path, "wb") as f:
         plistlib.dump(entitlements, f)
 
+    subprocess.run(["codesign","--force","--sign",SIGN_ID,"--timestamp=none",framework],check=True)
     print("[2/4] Code-signing AURUMIV-iPadOS.app with Apple Development identity...")
     subprocess.run(
         ["codesign", "--force", "--sign", SIGN_ID, "--entitlements", str(ent_path), "--timestamp=none", str(APP_OUT)],

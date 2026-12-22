@@ -29,7 +29,8 @@ def catalyst(destination):
         "--lib","--crate-type","staticlib","--target","aarch64-apple-ios-macabi")
     exe = destination/"Contents/MacOS/MirrorProbe"
     exe.parent.mkdir(parents=True)
-    run("swiftc","-swift-version","5","-target","arm64-apple-ios16.0-macabi","-sdk",sdk,
+    rtc=ROOT/"native/xcframework/LiveKitWebRTC.xcframework/ios-arm64_x86_64-maccatalyst"
+    run("swiftc","-F",rtc,"-framework","LiveKitWebRTC","-Xlinker","-rpath","-Xlinker",rtc,"-swift-version","5","-target","arm64-apple-ios16.0-macabi","-sdk",sdk,
         "-Fsystem",support/"System/Library/Frameworks","-I",support/"usr/include",
         "-I",IOS_HDR,"-Xcc","-fmodule-map-file="+str(IOS_HDR/"module.modulemap"),
         *sorted(IOS_SRC.glob("*.swift")),ROOT/"scripts/MirrorProbe.swift",ROOT/"scripts/RelayTrial.swift",
@@ -70,6 +71,7 @@ def sign(app,profile,device,bundle):
     with tempfile.TemporaryDirectory() as tmp:
         entitlement = Path(tmp)/"entitlements.plist"
         entitlement.write_bytes(plistlib.dumps(ent))
+        run("codesign","--force","--sign",identity,"--timestamp=none",app/"Frameworks/LiveKitWebRTC.framework")
         run("codesign","--force","--sign",identity,"--entitlements",entitlement,"--timestamp=none",app)
     run("codesign","--verify","--strict","--deep",app)
 

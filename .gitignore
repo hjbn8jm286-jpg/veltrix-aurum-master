@@ -39,3 +39,4 @@ native/macos/AURUMIV/Resources/OperaHost/prisma-opera-bridge
 *.p12
 
 /services/calls/.venv/
+/services/calls/turn/private.conf

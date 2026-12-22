@@ -1,6 +1,6 @@
-# AURUM IV 0.9.4 · 私有通话中继
+# AURUM IV 0.9.5 · 私有通话中继
 
-此服务供一对已绑定的用户使用。两个客户端均主动向同一 WSS 地址建立连接。服务器转发原有 ACS1 信令和 SFrame 加密媒体。服务器可看到设备角色、时序及数据量。每套配置只服务一对用户，连接和推送令牌保存在进程内，重启后各设备需重连。未做大规模部署或独立安全审计。
+此服务供一对已绑定的用户使用。两个客户端均主动向同一 WSS 地址建立连接。服务器转发 ACS1 信令和加密的 ICE 协商消息，WSS 也可转发 SFrame 媒体。服务器可看到设备角色、时序及数据量。每套配置只服务一对用户，连接和推送令牌保存在进程内，重启后各设备需重连。未做大规模部署或独立安全审计。
 
 ## 部署
 
@@ -62,3 +62,26 @@ services/calls/.venv/bin/python scripts/test_call_relay.py "$work/trial"
 运行服务测试时，test_slow_receiver_does_not_block_reverse_media 让一个方向的媒体写入等待，同时检查反向记录能否到达。中继在锁内验证通话编号和收件连接，在锁外等待媒体写入。同一条 WebSocket 连接仍按顺序读取。接收队列高水位为 4 帧，写入缓冲高水位为 16 KiB。持续两秒无法完成写入时关闭慢连接。
 
 中继锁竞争的测试结果不能直接推算跨公网通话延迟。真机验收应同时记录接收帧数、连续画面最大间隔及双方实测往返时间。服务重启后设备需要重新连接才能重新登记推送令牌。
+
+## 0.9.5 的可选 TURN 部署
+
+两个终端在通话建立后均报告支持 WebRTC 时，服务端才签发独立的四小时 TURN 凭据。设备优先尝试 UDP 直连，对方可以看到 ICE 候选地址。若无法直连，可使用 TURN。客户端与 TURN 的连接可选 UDP 或 TCP，中继到对端使用 UDP。没有配置 TURN、旧版客户端或数据通道不可用时沿用 WSS。WSS 仍须在线。媒体使用无序 WebRTC 数据通道，保留原有端到端加密格式。视频按网络和编码负载调整到 1080p、720p 或 480p。
+
+在服务器上进入 turn 目录，先将 turnserver.conf 的 realm 调整为实际域名。使用宿主机网络，放行 TCP 和 UDP 3478、UDP 49160 至 49191。WSS 仍使用其原有 TLS 端口。示例仅配置 IPv4。请保留私网地址限制和用量限制。
+
+```sh
+sudo python3 init.py "$PRIVATE_IPV4" "$PUBLIC_IPV4"
+sudo docker compose up -d
+```
+
+初始化只执行一次。将 private.conf 中 static-auth-secret 的值通过服务器本地受限配置写入 WSS 服务的设备 JSON 顶层对象 turn 的 secret 字段。turn.host 填写与 WSS 相同的主机名，省略端口。重启 WSS 服务后重新连接设备。禁止将上述文件打包到客户端或提交源码库。回退时移除 turn 配置并重启 WSS，确认客户端恢复后再停用 coturn。
+
+在测试客户端分别设置 relayOnly 为 true 或 allowRTC 为 false 可验证强制 TURN 和 WSS。记录实际选中路径、两端解码统计和最长画面间隔。单看 ICE 连接成功不能确认音视频质量。
+
+### 真实服务测试程序
+
+```sh
+bash scripts/build_call_soak.sh /tmp/aurum-rtc-trial scripts/RTCTrial.swift
+```
+
+只在隔离的测试设备和测试账号上运行。通过进程环境设置 AURUM_LAB_URL、AURUM_LAB_SESSION（本次随机生成，两端相同）、AURUM_CONTINUUM_LOOPBACK=1 和 AURUM_LAB_A、AURUM_LAB_B 两个独立设备的凭据。FORCE 可设为 auto、turn 或 wss，SPAN 是采样秒数。Mac 进程使用 TABLET=yes 时，先以 AURUM_RTC_TRIAL=1 构建独立 iPad probe，再为平板进程提供相同服务、会话、模式、回环选项以及单独的 AURUM_LAB_C。凭据严禁硬编码。两端生成移动行图案和静音采样，关闭扬声器。记录转接后接收画面总数、1080p、720p、480p 帧数、最大间隔、链路估计和数据通道计数。检查每秒的路径标识，强制 TURN 仍可能回退 WSS。

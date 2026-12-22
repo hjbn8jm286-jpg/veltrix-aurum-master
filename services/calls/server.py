@@ -1,5 +1,7 @@
 """Single private pair, independently provisioned devices. No plaintext media."""
 import argparse
+import base64
+import hmac
 import asyncio
 import json
 import os
@@ -22,6 +24,8 @@ class Room:
         self.cooldown = {}
         self.push = config.get('push')
         self.tokens = {}
+        self.turn = config.get("turn")
+        self.rtc = set()
         self.tasks = set()
 
     def spawn(self, task):
@@ -91,7 +95,20 @@ class Room:
         if len(data)>512:
             return
         cmd,_,arg = data.partition(' ')
-        if cmd == 'token':
+        if cmd == 'rtc':
+            if not self.turn or not self.live or arg != self.live[0] or name not in self.live[1:]:
+                return
+            if name in self.rtc:
+                return
+            self.rtc.add(name)
+            if len(self.rtc) == 2:
+                for index,peer in enumerate(self.live[1:]):
+                    # coturn REST credentials are unique per endpoint and expire.
+                    user = str(int(time.time()) + 14400) + ":" + secrets.token_hex(12)
+                    password = base64.b64encode(hmac.digest(self.turn['secret'].encode(),user.encode(),'sha1')).decode()
+                    ice = dict(id=arg,offer=index==0,host=self.turn['host'],user=user,password=password)
+                    await self.notify([peer],'ice '+json.dumps(ice,separators=(',',':')))
+        elif cmd=='token':
             if len(arg)==64 and all(c in '0123456789abcdef' for c in arg):
                 self.tokens[name]=arg
             elif arg=='clear':
@@ -127,6 +144,7 @@ class Room:
             self.confirmed.add(name)
             if len(self.confirmed)==2:
                 old,self.live,self.pending=self.live,self.pending,None
+                self.rtc.clear()
                 await self.notify(self.live[1:],'commit '+arg)
                 if old:
                     await self.notify(set(old[1:])-set(self.live[1:]),'moved '+old[0])

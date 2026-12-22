@@ -773,6 +773,12 @@ public final class AurumCallMediaBridge: ObservableObject {
         transport?.onDecryptedFrame?(kind,payload,kid,counter)
     }
 
+    func mediaPathReady() {
+        guard active, internet != nil else {return}
+        link = CallLink()
+        videoBudget.resetLink()
+    }
+
     func relayReplaced() {
         guard let transport, internet != nil else { return }
         voice.reset()

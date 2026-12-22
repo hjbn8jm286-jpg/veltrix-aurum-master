@@ -9,19 +9,21 @@ let package = Package(
         .executable(name: "AURUMIV", targets: ["AURUMIV"]),
     ],
     targets: [
+        .binaryTarget(name: "LiveKitWebRTC", path: "../../xcframework/LiveKitWebRTC.xcframework"),
         .binaryTarget(
             name: "AurumCoreFFI",
             path: "../../xcframework/AurumCoreFFI.xcframework"
         ),
         .target(
             name: "AURUMCore",
-            dependencies: ["AurumCoreFFI"],
+            dependencies: ["AurumCoreFFI","LiveKitWebRTC"],
             path: "Sources/AURUMCore"
         ),
         .executableTarget(
             name: "AURUMIV",
             dependencies: ["AURUMCore"],
-            path: "Sources/AURUMIV"
+            path: "Sources/AURUMIV",
+            linkerSettings: [.unsafeFlags(["-Xlinker","-rpath","-Xlinker","@executable_path/../Frameworks"])]
         ),
         .testTarget(
             name: "AURUMIVTests",

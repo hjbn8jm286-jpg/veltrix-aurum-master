@@ -8,13 +8,14 @@ let package = Package(
         .library(name: "AURUMIV", targets: ["AURUMIV"]),
     ],
     targets: [
+        .binaryTarget(name: "LiveKitWebRTC", path: "../../xcframework/LiveKitWebRTC.xcframework"),
         .binaryTarget(
             name: "AurumCoreFFI",
             path: "../../xcframework/AurumCoreFFI.xcframework"
         ),
         .target(
             name: "AURUMIV",
-            dependencies: ["AurumCoreFFI"],
+            dependencies: ["AurumCoreFFI","LiveKitWebRTC"],
             path: "Sources/AURUMIV"
         ),
         .testTarget(

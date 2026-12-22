@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import plistlib
 import subprocess
+import shutil
 import tempfile
 import time
 import uuid
@@ -45,7 +46,12 @@ struct Smoke: App {
     var body: some Scene { AURUMIVRootScene() }
 }
 """)
-        run("xcrun","--sdk","iphonesimulator","swiftc","-parse-as-library","-sdk",sdk,
+        rtc=ROOT/"native/xcframework/LiveKitWebRTC.xcframework/ios-arm64_x86_64-simulator"
+        framework=app/"Frameworks/LiveKitWebRTC.framework"
+        shutil.copytree(rtc/framework.name,framework,ignore=shutil.ignore_patterns("Headers","Modules","_CodeSignature"))
+        run("codesign","-s","-","--force",str(framework))
+        run("xcrun","--sdk","iphonesimulator","swiftc","-F",str(rtc),"-framework","LiveKitWebRTC",
+            "-Xlinker","-rpath","-Xlinker","@executable_path/Frameworks","-parse-as-library","-sdk",sdk,
             "-target","arm64-apple-ios16.0-simulator","-I",str(lib/"Headers"),"-Xcc",
             f"-fmodule-map-file={lib}/Headers/module.modulemap","-L",str(lib),"-laurum_core",
             "-o",str(app/info["CFBundleExecutable"]),*sorted(str(p) for p in release.IOS.glob("*.swift")),str(entry))

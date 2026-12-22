@@ -69,7 +69,7 @@ def main(group=None):
         main_file.write_text('import XCTest\nimport AppKit\nlet _ = NSApplication.shared\nXCTMain([\n'
                              + ',\n'.join(cases) + '\n])\n')
         exe = Path(tmp) / 'AurumTests'
-        run('swiftc', '-module-name', 'AURUMIVTests', '-swift-version', '5',
+        run('swiftc','-F',bd,'-framework','LiveKitWebRTC','-Xlinker','-rpath','-Xlinker',bd, '-module-name', 'AURUMIVTests', '-swift-version', '5',
             '-target', 'arm64-apple-macosx13.0', '-whole-module-optimization',
             '-I', xc/'Modules', '-I', bd/'Modules', '-I', core/'include',
             *files, main_file, *(bd/'AURUMCore.build').glob('*.swift.o'),

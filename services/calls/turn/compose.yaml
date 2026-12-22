@@ -1,0 +1,16 @@
+services:
+  turn:
+    image: coturn/coturn:4.8.0@sha256:10514b502709263f3e7216873f42b48b7f8a2679090eedb5be0954fd1bba9f94
+    command: ["-c", "/etc/coturn/aurum.conf"]
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    tmpfs: ["/tmp:size=8m"]
+    mem_limit: 160m
+    pids_limit: 80
+    cap_drop: ["ALL"]
+    cap_add: ["NET_BIND_SERVICE"]
+    security_opt: ["no-new-privileges:true"]
+    volumes: ["./private.conf:/etc/coturn/aurum.conf:ro"]
+    logging:
+      options: {max-size: "3m", max-file: "2"}

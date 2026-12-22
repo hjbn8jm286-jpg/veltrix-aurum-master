@@ -43,6 +43,11 @@ mkdir "$OUT"
 mkdir -p "$BIN" "$RES/AURUM-IV"
 cp "$SWIFT_BIN" "$BIN/AURUM IV"
 chmod +x "$BIN/AURUM IV"
+fw="$OUT/Contents/Frameworks/LiveKitWebRTC.framework"
+mkdir -p "$(dirname "$fw")"
+ditto --noextattr --norsrc --arch arm64 "$ROOT/native/xcframework/LiveKitWebRTC.xcframework/macos-arm64_x86_64/LiveKitWebRTC.framework" "$fw"
+codesign --force --sign - --timestamp=none "$fw"
+cp "$ROOT/native/xcframework/LiveKitWebRTC.xcframework/LICENSE" "$RES/LiveKitWebRTC-LICENSE.txt"
 
 ICON_ICNS="$ROOT/native/macos/AURUMIV/Assets/AppIcon.icns"
 if [[ -f "$ICON_ICNS" ]]; then

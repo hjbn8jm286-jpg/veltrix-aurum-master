@@ -1,4 +1,6 @@
 import asyncio
+import json
+import time
 from unittest.mock import AsyncMock, patch
 import secrets
 import ssl
@@ -85,6 +87,23 @@ class TestRoom(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await asyncio.wait_for(a.recv(),1),frame)
             finally:
                 release.set()
+
+    async def test_turn_for_live_endpoints_only(self):
+        self.room.turn = dict(host='rtc.test',secret=secrets.token_hex(32))
+        a,b,c,call = await self.make_call()
+        await c.send('rtc '+call)
+        await a.send('rtc '+call)
+        await a.send('rtc '+call)
+        await b.send('rtc '+call)
+        offers = [json.loads((await asyncio.wait_for(ws.recv(),3)).removeprefix('ice ')) for ws in (a,b)]
+        self.assertEqual([v['offer'] for v in offers],[True,False])
+        self.assertNotEqual(offers[0]['user'],offers[1]['user'])
+        for config in offers:
+            self.assertEqual(config['id'],call)
+            self.assertLessEqual(int(config['user'].split(':')[0])-time.time(),14400)
+            self.assertNotIn(self.room.turn['secret'],str(config))
+        with self.assertRaises(TimeoutError):
+            await asyncio.wait_for(c.recv(),0.1)
 
     async def test_rollback(self):
         a,b,c,old=await self.make_call()

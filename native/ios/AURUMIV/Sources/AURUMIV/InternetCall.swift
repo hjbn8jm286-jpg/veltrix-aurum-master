@@ -18,6 +18,44 @@ import SwiftUI
     private var reader: Task<Void,Never>?
     private var relation = "", safety = ""
     private var cipher: AurumSFrameCipher?
+    @Published public private(set) var mediaPath = "WSS"
+    private(set) var rtc: RTCPath?
+    var relayOnly = false
+    var allowRTC = true
+    private static let icePrefix = Data("AURUM-RTC-095:".utf8)
+    private func stopRTC() {
+        let old = rtc
+        rtc = nil
+        codec = nil
+        old?.close()
+        mediaPath = "WSS"
+    }
+    private func startRTC(_ grant: IceGrant) {
+        guard allowRTC, rtc == nil, current == grant.id,
+              grant.host == channel?.originalRequest?.url?.host,grant.host.utf8.count <= 253 else { return }
+        let path = RTCPath()
+        rtc = path
+        path.route = { [weak self,weak path] value in
+            guard let self,let path,self.rtc === path else {return}
+            if self.mediaPath == "WSS" && value != "WSS" { self.media?.mediaPathReady() }
+            if self.mediaPath != "WSS" && value == "WSS" { self.media?.videoBudget.beginRelay() }
+            self.mediaPath = value
+        }
+        path.signal = { [weak self,weak path] msg in
+            Task { @MainActor in
+                guard let self,let path,self.rtc === path,let cipher=self.cipher,let id=self.current,
+                    let encoded = try? JSONEncoder().encode(msg),
+                    let packet = try? cipher.seal(payload:Self.icePrefix+encoded,kind:.audioPCM16) else {return}
+                try? await self.write(2,id,packet)
+            }
+        }
+        path.receive = { [weak self, weak path] body in
+            guard let self,let path,self.rtc === path,let frame=try? self.cipher?.open(packet:body) else {return}
+            self.deliver(frame.kind,frame.payload,frame.kid,frame.counter)
+        }
+        path.begin(grant,relayOnly:relayOnly)
+    }
+    private var codec:CallOpus?
     private var authorized = false
     private var voipToken = ""
     private weak var media: AurumCallMediaBridge?
@@ -132,6 +170,7 @@ import SwiftUI
         onEnded?()
     }
     private func clear() {
+        stopRTC()
         cipher = nil; current = nil; candidate = nil; authorized = false
         incoming = nil; waiting = false
         line = online ? "通话服务在线" : "离线"
@@ -171,6 +210,7 @@ import SwiftUI
         case "commit":
             guard let c = candidate, c.id == id, c.confirmed, let key = c.cipher,
                   let media else { throw URLError(.cannotParseResponse) }
+            stopRTC()
             let replacing = current != nil
             candidate = nil; cipher = key; current = id; waiting = false
             if replacing {
@@ -179,7 +219,14 @@ import SwiftUI
                 guard !media.active else { throw URLError(.cancelled) }
                 await media.start(relationshipId:relation,safetyNumber:safety,relay:self)
             }
-            line = "已接通 · 加密中继"
+            line = "已接通 · 加密通话"
+            media.videoBudget.beginRelay()
+            if allowRTC,let voice=CallOpus() {
+                codec = voice
+                command("rtc "+id)
+            }
+        case "ice":
+            if let grant=try? JSONDecoder().decode(IceGrant.self,from:Data(id.utf8)) { startRTC(grant) }
         case "cancel","abort":
             waiting = false; candidate = nil; incoming = nil; authorized = current != nil
             line = current == nil ? "呼叫已取消" : "转接未完成，原通话继续"
@@ -199,10 +246,22 @@ import SwiftUI
         guard let channel else { throw URLError(.notConnectedToInternet) }
         try await channel.send(.data(Data([type])+Data(id.utf8)+packet))
     }
+    private func deliver(_ kind:AurumSFrameCipher.MediaKind,_ payload:Data,_ kid:UInt32,_ counter:UInt64) {
+        if kind == .audioPCM16, payload.count != 640, payload.starts(with:Data("AUR-OP1:".utf8)) {
+            if let pcm = codec?.decode(payload) { media?.receiveInternet(kind,pcm,kid,counter) }
+            return
+        }
+        media?.receiveInternet(kind,payload,kid,counter)
+    }
     func send(_ data:Data,kind:AurumSFrameCipher.MediaKind) async throws -> Data {
         guard let current, let cipher, data.count <= 190000 else { throw URLError(.dataLengthExceedsMaximum) }
-        let sealed = try cipher.seal(payload:data,kind:kind)
-        try await write(2,current,sealed)
+        let voice = (kind == .audioPCM16 && rtc != nil && data.count == 640) ? codec?.encode(data) : nil
+        let sealed = try cipher.seal(payload:voice ?? data,kind:kind)
+        switch rtc?.send(sealed,video:kind == .videoH264) {
+        case .transmitted: break
+        case .dropped: throw URLError(.resourceUnavailable)
+        default: try await write(2,current,sealed)
+        }
         return sealed
     }
     private func receive(_ data:Data) async throws {
@@ -210,7 +269,12 @@ import SwiftUI
         let body = Data(data.dropFirst(37))
         if data[0] == 2 {
             guard id == current, let frame = try? cipher?.open(packet:body) else { return }
-            media?.receiveInternet(frame.kind,frame.payload,frame.kid,frame.counter)
+            if frame.kind == .audioPCM16, frame.payload.starts(with:Self.icePrefix),
+               let msg = try? JSONDecoder().decode(IceMessage.self,from:frame.payload.dropFirst(Self.icePrefix.count)) {
+                await rtc?.handle(msg)
+                return
+            }
+            deliver(frame.kind,frame.payload,frame.kid,frame.counter)
             return
         }
         guard let c = candidate,c.id == id else { return }
@@ -253,6 +317,7 @@ public struct RelaySettings: View {
         VStack(alignment:.leading,spacing:12) {
             Text("互联网通话").font(.headline)
             Text(route.line).font(.callout)
+            if route.current != nil { Text(route.mediaPath).font(.caption.monospaced()) }
             if !route.online {
                 TextField("wss:// 通话服务器",text:$address).textFieldStyle(.roundedBorder)
                 SecureField("本设备专用凭据",text:$credential).textFieldStyle(.roundedBorder)

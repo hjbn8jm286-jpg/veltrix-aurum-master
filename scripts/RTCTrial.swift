@@ -1,0 +1,137 @@
+import AVFoundation
+import Combine
+#if os(macOS)
+@testable import AURUMCore
+#endif
+
+@MainActor final class RelayTrial {
+    let route = InternetCall()
+    let bridge = AurumCallMediaBridge()
+    static func mark(_ stage:String) {
+        #if os(iOS)
+        let url = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("aurum094-lab-stage.txt")
+        try? Data(stage.utf8).write(to:url,options:.atomic)
+        #endif
+    }
+    var decoded = 0, all = 0, mid = 0, low = 0
+    var last: ContinuousClock.Instant?
+    var worst = Duration.zero
+    var observation: AnyCancellable?
+    init() {
+        observation = bridge.$remotePreviewImage.sink { [weak self] image in
+            guard let self, let image else { return }
+            self.all += 1; if image.height == 720 { self.mid += 1 }; if image.height == 480 {self.low += 1}; if image.height == 1080 { self.decoded += 1 }
+            if let last = self.last { self.worst = max(self.worst,last.duration(to:.now)) }
+            self.last = .now
+        }
+    }
+    var video: Task<Void,Never>?
+    func open(_ key:String) throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let raw = env["AURUM_LAB_URL"],let url = URL(string:raw),let token = env[key],
+              let secret = env["AURUM_LAB_SESSION"],env["AURUM_CONTINUUM_LOOPBACK"] == "1"
+        else { throw URLError(.badURL) }
+        route.relayOnly = env["FORCE"] == "turn"
+        route.allowRTC = env["FORCE"] != "wss"
+        bridge.setMuted(true)
+        let session:URLSession?=nil
+        try route.connect(url:url,token:token,relationship:"synthetic",safety:secret,media:bridge,session:session)
+    }
+    func until(_ condition:()->Bool) async throws {
+        for _ in 0..<1000 {
+            if route.line.contains("中断"){print(route.line);fflush(stdout);throw URLError(.cannotConnectToHost)}
+            if condition() { return }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        throw URLError(.timedOut)
+    }
+    func startVideo() throws {
+        var buffer:CVPixelBuffer?
+        guard CVPixelBufferCreate(nil,1920,1080,kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey:[:]] as CFDictionary,&buffer)==0,let image = buffer
+        else { throw URLError(.cannotCreateFile) }
+        bridge.setRemoteSoundEnabled(false)
+        Task { [route,bridge] in
+            let samples=Data(repeating:0,count:640)
+            var next=ContinuousClock.now
+            while bridge.active {
+                do { _ = try await route.send(samples,kind:.audioPCM16) } catch { return }
+                next = max(next.advanced(by:.milliseconds(20)),ContinuousClock.now)
+                try? await Task.sleep(until:next,clock:.continuous)
+            }
+        }
+        video = Task { [bridge] in
+            let encoder = AurumH264Encoder()
+            let start = ContinuousClock.now
+            var last = -30
+            for n in 0..<1800 {
+                if Task.isCancelled || !bridge.active { break }
+                if let slot = bridge.videoBudget.reserve(screen:false,elapsed:Double(n-last)/30) {
+                    last = n
+                    CVPixelBufferLockBaseAddress(image,[])
+                    let stride = CVPixelBufferGetBytesPerRow(image)
+                    memset(CVPixelBufferGetBaseAddress(image)!.advanced(by:stride*(n%1080)),Int32(n%255),stride)
+                    CVPixelBufferUnlockBaseAddress(image,[])
+                    if let pixels = slot.scale(image),let frame = encoder.encode(pixels,time:CMTime(value:Int64(n),timescale:30),framesPerSecond:slot.fps) {
+                        bridge.sendEncodedVideoFrame(frame,slot:slot)
+                    } else { bridge.videoBudget.finish(slot,success:false) }
+                }
+                try? await Task.sleep(until:start + .microseconds((n+1)*1000000/30),clock:.continuous)
+            }
+        }
+    }
+    func tablet() async throws {
+        Self.mark("launch")
+        let status = route.$line.sink { Self.mark($0) }
+        defer { status.cancel() }
+        try open("AURUM_LAB_C")
+        try await until { route.incoming != nil }
+        try await Task.sleep(for:.seconds(1))
+        route.accept()
+        try await until { bridge.active }
+        try startVideo()
+        try await until { bridge.remotePreviewImage != nil }
+        Self.mark("rx video")
+        for _ in 0..<50 {
+            Self.mark("\(route.mediaPath) rx=\(route.rtc?.received ?? 0) tx=\(route.rtc?.sent ?? 0) frames=\(all) "+bridge.qualityLine)
+            try await Task.sleep(for:.seconds(1))
+            if !bridge.active { break }
+        }
+        Self.mark("done "+String(decoded))
+        video?.cancel()
+        await route.disconnect()
+    }
+}
+#if os(macOS)
+@main struct RelayRun {
+    @MainActor static func main() async throws {
+        let a = RelayTrial(), b = RelayTrial()
+        try a.open("AURUM_LAB_A")
+        try b.open("AURUM_LAB_B")
+        try await a.until { a.route.online && b.route.online }
+        a.route.dial()
+        try await b.until { b.route.incoming != nil }
+        b.route.accept()
+        try await a.until { a.bridge.active && b.bridge.active }
+        let env=ProcessInfo.processInfo.environment
+        if env["TABLET"] == "yes" {
+            a.route.move()
+            try await a.until { a.route.transferred && !a.bridge.active }
+            print("transferred");fflush(stdout)
+        } else {try a.startVideo()}
+        try b.startVideo()
+        for n in 0..<17 {
+            try await Task.sleep(for:.seconds(1))
+            print("setup",n,b.route.mediaPath,b.route.rtc?.sent ?? -1,b.route.rtc?.received ?? -1,b.all,b.bridge.qualityLine);fflush(stdout)
+            if (b.route.rtc?.received ?? 0)>5 || env["FORCE"]=="wss" && b.all>1 {break}
+        }
+        b.all=0;b.decoded=0;b.mid=0;b.low=0;b.worst = .zero;b.last=nil
+        for i in 1...(Int(env["SPAN"] ?? "12") ?? 12) {
+            try await Task.sleep(for:.seconds(1))
+            print(i,b.all,b.decoded,b.mid,b.low,b.worst,b.bridge.qualityLine,b.route.mediaPath,b.route.rtc?.sent ?? -1,b.route.rtc?.received ?? -1,b.route.rtc?.dropped ?? -1);fflush(stdout)
+        }
+        await b.route.hangUp()
+        await a.route.disconnect(); await b.route.disconnect()
+    }
+}
+#endif

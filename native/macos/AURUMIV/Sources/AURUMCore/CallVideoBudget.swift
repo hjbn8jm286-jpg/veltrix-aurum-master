@@ -23,6 +23,15 @@ public final class CallVideoBudget: @unchecked Sendable {
     public var height: Int { lock.withLock { target } }
     private var target: Int { [1080,720,480][max(link,local)] }
 
+    // Leave room for the ICE offer and candidates while WSS also carries media.
+    func beginRelay() {
+        lock.withLock { link = 2; stable = 0 }
+    }
+
+    func resetLink() {
+        lock.withLock { link = 0; stable = 0 }
+    }
+
     func observeLink(loss: Double, rtt: Duration) {
         lock.withLock {
             guard connected else { return }

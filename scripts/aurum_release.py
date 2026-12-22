@@ -39,7 +39,7 @@ def verify():
         raise ValueError("VITA delivery drift")
     if (IOS / "PrivateMedia.swift").read_bytes() != (MAC / "PrivateMedia.swift").read_bytes():
         raise ValueError("VITA media drift")
-    for name in ("InternetCall.swift", "CallLink.swift", "AurumCallSignalChannel.swift", "AurumCallMediaBridge.swift", "AurumMicCapture.swift", "RemoteVoice.swift", "CallVideoBudget.swift", "DeviceSync.swift", "PairingPanel.swift", "ClipCamera.swift", "AurumContinuum.swift", "MediaShelf.swift", "ContinuumTrial.swift", "ContinuumTransport.swift", "MediaPath.swift"):
+    for name in ("CallOpus.swift","RTCPath.swift", "InternetCall.swift", "CallLink.swift", "AurumCallSignalChannel.swift", "AurumCallMediaBridge.swift", "AurumMicCapture.swift", "RemoteVoice.swift", "CallVideoBudget.swift", "DeviceSync.swift", "PairingPanel.swift", "ClipCamera.swift", "AurumContinuum.swift", "MediaShelf.swift", "ContinuumTrial.swift", "ContinuumTransport.swift", "MediaPath.swift"):
         if (IOS / name).read_bytes() != (MAC / name).read_bytes():
             raise ValueError(f"{name} drift")
 
@@ -67,6 +67,10 @@ def audit(app):
     root = app / "Contents/Resources/AURUM-IV"
     allowed = set(payload()) | {Path("native/bin/aurum-crypto-core"), Path("native/bin/prisma-opera-bridge")}
     for p in app.rglob("*"):
+        if p.is_symlink() and p.is_relative_to(app/"Contents/Frameworks/LiveKitWebRTC.framework"):
+            if not p.resolve(strict=True).is_relative_to((app/"Contents/Frameworks/LiveKitWebRTC.framework").absolute()):
+                raise ValueError("Invalid framework link")
+            continue
         if p.is_symlink() or p.name.startswith(".") or p.suffix.lower() in {
             ".sqlite", ".sqlite3", ".db", ".sqlite3-shm", ".sqlite3-wal", ".env", ".pem", ".key", ".pyc"
         }:
