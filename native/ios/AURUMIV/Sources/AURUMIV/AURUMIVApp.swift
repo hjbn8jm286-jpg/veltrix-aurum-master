@@ -6,7 +6,7 @@ public struct AURUMIVRootScene: Scene {
     @Environment(\.scenePhase) private var phase
     @StateObject private var store = AppStore()
 
-    public init() {}
+    public init() { Task { @MainActor in CallWake.shared.start() } }
 
     public var body: some Scene {
         WindowGroup {

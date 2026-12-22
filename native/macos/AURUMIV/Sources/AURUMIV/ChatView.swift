@@ -59,6 +59,9 @@ struct ChatView: View {
             }
             if store.isBound {
                 ToolbarItemGroup(placement: .primaryAction) {
+                    Button { openWindow(id:"relay-settings") } label: {
+                        Label("互联网通话",systemImage:"globe")
+                    }
                     Button {
                         Task {
                             await store.startPrivateCall(video: false)

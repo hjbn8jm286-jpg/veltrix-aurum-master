@@ -32,7 +32,7 @@ def catalyst(destination):
     run("swiftc","-swift-version","5","-target","arm64-apple-ios16.0-macabi","-sdk",sdk,
         "-Fsystem",support/"System/Library/Frameworks","-I",support/"usr/include",
         "-I",IOS_HDR,"-Xcc","-fmodule-map-file="+str(IOS_HDR/"module.modulemap"),
-        *sorted(IOS_SRC.glob("*.swift")),ROOT/"scripts/MirrorProbe.swift",
+        *sorted(IOS_SRC.glob("*.swift")),ROOT/"scripts/MirrorProbe.swift",ROOT/"scripts/RelayTrial.swift",
         "-L",lib,"-laurum_core","-o",exe)
     info = dict(CFBundleExecutable=exe.name,CFBundleIdentifier=BUNDLE,CFBundleName="MirrorProbe",
                 CFBundlePackageType="APPL",CFBundleVersion=release.BUILD_NUMBER,
@@ -48,7 +48,9 @@ def sign(app,profile,device,bundle):
     team = p["TeamIdentifier"][0]
     prefix = p["ApplicationIdentifierPrefix"][0]
     assert p["ExpirationDate"] > datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-    assert p["Entitlements"]["application-identifier"] == prefix+".*"
+    allowed = p["Entitlements"]["application-identifier"]
+    assert allowed in (prefix+".*",prefix+"."+bundle)
+    push = p["Entitlements"].get("aps-environment") if allowed == prefix+"."+bundle and bundle != BUNDLE else None
     assert device in p["ProvisionedDevices"], "Profile does not list this iPad"
     identities = sp.check_output(["security","find-identity","-v","-p","codesigning"],text=True)
     choices = [hashlib.sha1(der).hexdigest().upper() for der in p["DeveloperCertificates"]]
@@ -56,10 +58,15 @@ def sign(app,profile,device,bundle):
     (app/"embedded.mobileprovision").write_bytes(profile.read_bytes())
     path = app/"Info.plist"
     info = plistlib.loads(path.read_bytes())
-    info.update(CFBundleIdentifier=bundle,CFBundleDisplayName="AURUM Probe" if bundle == BUNDLE else "AURUM 0.9.2")
+    info.update(CFBundleIdentifier=bundle,CFBundleDisplayName="AURUM Probe" if bundle == BUNDLE else "AURUM "+release.SHORT)
+    if push in ("development","production"):
+        info["AurumVoIP"] = True
+        info["UIBackgroundModes"] = ["fetch","audio","voip"]
     path.write_bytes(plistlib.dumps(info))
     ent = {"application-identifier":prefix+"."+bundle,"com.apple.developer.team-identifier":team,
            "keychain-access-groups":[prefix+"."+bundle]}
+    if info.get("AurumVoIP"):
+        ent["aps-environment"] = push
     with tempfile.TemporaryDirectory() as tmp:
         entitlement = Path(tmp)/"entitlements.plist"
         entitlement.write_bytes(plistlib.dumps(ent))

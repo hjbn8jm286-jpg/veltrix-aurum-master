@@ -5,6 +5,8 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var store: AurumAppStore
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.openWindow) private var openWindow
+    @ObservedObject private var route = InternetCall.shared
 
     var body: some View {
         ZStack {
@@ -33,6 +35,15 @@ struct RootView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+        }
+        .onChange(of:route.incoming) { value in
+            if value != nil { NSApp.requestUserAttention(.criticalRequest); openWindow(id:"relay-settings") }
+        }
+        .onChange(of:route.current) { value in
+            if value != nil { openWindow(id:"call-window") }
+        }
+        .onChange(of:store.bindingStatus.binding?.relationshipId) { _ in
+            Task { await route.disconnect() }
         }
         .alert("提示", isPresented: Binding(
             get: { !store.isLocked && store.errorMessage != nil },

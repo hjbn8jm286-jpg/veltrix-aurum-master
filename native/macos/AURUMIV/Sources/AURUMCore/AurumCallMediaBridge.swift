@@ -67,7 +67,7 @@ public final class AurumCallMediaBridge: ObservableObject {
                 if self.link.imageExpired { self.remotePreviewImage = nil }
                 guard self.mediaKeyVersion == "v3" else { continue }
                 let packet = self.link.ping(budget:self.videoBudget)
-                _ = try? await tx.sendEncryptedFrame(payload:packet,kind:.audioPCM16)
+                _ = try? await self.transmit(tx,payload:packet,kind:.audioPCM16)
             }
         }
     }
@@ -164,7 +164,8 @@ public final class AurumCallMediaBridge: ObservableObject {
         peerHost: String? = nil,
         peerPort: UInt16? = nil,
         listenPort: UInt16 = 0,
-        epoch: UInt32 = 0
+        epoch: UInt32 = 0,
+        relay: InternetCall? = nil
     ) async {
         await stopPreservingContinuumIdentity()
         let generation = sessionID
@@ -224,7 +225,7 @@ public final class AurumCallMediaBridge: ObservableObject {
                     if kind == .audioPCM16, payload.count < 32, self.mediaKeyVersion == "v3" {
                         let result = self.link.process(payload,budget:self.videoBudget)
                         if let line = result.line { self.qualityLine = line }
-                        if let echo = result.reply { _ = try? await self.transport?.sendEncryptedFrame(payload:echo,kind:.audioPCM16) }
+                        if let echo = result.reply, let tx = self.transport { _ = try? await self.transmit(tx,payload:echo,kind:.audioPCM16) }
                     }
                 }
                 if kind == .audioPCM16 {
@@ -247,6 +248,20 @@ public final class AurumCallMediaBridge: ObservableObject {
                 }
             }
 
+            if let relay {
+                internet = relay
+                self.transport = tx
+                startedAt = Date()
+                self.active = true
+                self.peerEndpoint = "relay"
+                self.signalingChannel = "websocket"
+                self.mediaKeyVersion = "v3"
+                refreshPushFlag()
+                monitorLink(tx)
+                restartUplink()
+                statusLine = "加密中继已接通"
+                return
+            }
             let port = try await tx.startListening(port: listenPort)
             guard sessionID == generation else { tx.stop(); return }
             self.listeningPort = port
@@ -751,7 +766,30 @@ public final class AurumCallMediaBridge: ObservableObject {
     }
 
     /// Stop media/signal without wiping CONTINUUM identity (used during epoch rekey).
+    public private(set) weak var internet: InternetCall?
+
+    func receiveInternet(_ kind:AurumSFrameCipher.MediaKind,_ payload:Data,_ kid:UInt32,_ counter:UInt64) {
+        guard active, internet != nil else { return }
+        transport?.onDecryptedFrame?(kind,payload,kid,counter)
+    }
+
+    func relayReplaced() {
+        guard let transport, internet != nil else { return }
+        voice.reset()
+        h264Decoder.reset()
+        monitorLink(transport)
+        statusLine = "对方已切换设备"
+    }
+
+    private func transmit(_ tx:AurumLiveMediaTransport,payload:Data,kind:AurumSFrameCipher.MediaKind) async throws -> Data {
+        guard tx === transport,active else { throw CancellationError() }
+        if let internet { return try await internet.send(payload,kind:kind) }
+        return try await tx.sendEncryptedFrame(payload:payload,kind:kind)
+    }
+
     private func stopPreservingContinuumIdentity() async {
+        internet?.detached()
+        internet = nil
         sessionID = UUID()
         monitor?.cancel(); monitor = nil; qualityLine = ""
         voiceTask?.cancel()
@@ -861,7 +899,7 @@ public final class AurumCallMediaBridge: ObservableObject {
             defer { videoBudget.finish(slot, success: sent) }
             guard let self, self.sessionID == call, self.transport === transport, videoBudget.owns(slot) else { return }
             do {
-                _ = try await transport.sendEncryptedFrame(payload: packet, kind: .videoH264)
+                _ = try await self.transmit(transport,payload: packet, kind: .videoH264)
                 guard self.sessionID == call, videoBudget.owns(slot) else { return }
                 sent = true
                 self.framesSent += 1
@@ -900,7 +938,7 @@ public final class AurumCallMediaBridge: ObservableObject {
                   !self.peerEndpoint.isEmpty, let transport = self.transport else { return }
             do {
                 let start = ContinuousClock.now
-                _ = try await transport.sendEncryptedFrame(payload: pcm, kind: .audioPCM16)
+                _ = try await self.transmit(transport,payload: pcm, kind: .audioPCM16)
                 guard self.captureID == id, !Task.isCancelled else { return }
                 self.framesSent += 1
                 self.videoBudget.observeAudio(start.duration(to: .now))
@@ -931,7 +969,7 @@ public final class AurumCallMediaBridge: ObservableObject {
                 guard let self, self.active, self.captureID == id, !self.isMuted,
                       self.audioFramesSent == 0, let tx = self.transport else { return }
                 do {
-                    _ = try await tx.sendEncryptedFrame(payload: silence, kind: .audioPCM16)
+                    _ = try await self.transmit(tx,payload: silence, kind: .audioPCM16)
                     guard self.captureID == id, !Task.isCancelled else { return }
                     self.framesSent += 1
                 } catch {

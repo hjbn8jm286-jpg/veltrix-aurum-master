@@ -20,7 +20,7 @@ class ConfluenceC1Tests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="aurum-c1-"))
 
     def test_version_and_honesty(self):
-        self.assertEqual(VERSION, "0.9.3-confluentia")
+        self.assertEqual(VERSION, "0.9.4-confluentia")
         self.assertEqual(SECURITY_POSTURE["runtime"], "host-bridge")
         self.assertIs(SECURITY_POSTURE["vos_identity_keys_unified"], False)
         self.assertIs(SECURITY_POSTURE["hardware_hsm"], False)

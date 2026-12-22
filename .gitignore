@@ -32,3 +32,10 @@ __pycache__/
 native/vendor/*/target/
 native/macos/AURUMIV/Resources/OperaHost/prisma-opera-bridge
 .test-tools/
+
+/services/calls/*.json
+*.mobileprovision
+*.p8
+*.p12
+
+/services/calls/.venv/

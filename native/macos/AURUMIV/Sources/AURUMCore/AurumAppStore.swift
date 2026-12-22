@@ -835,6 +835,7 @@ public final class AurumAppStore: ObservableObject {
     // MARK: - RTC (V-Lens 1:1 Private Call Bridge)
 
     public func startPrivateCall(video: Bool) async {
+        guard InternetCall.shared.current == nil, !InternetCall.shared.waiting else { return }
         do {
             let res = try await coreInvoke(method: "rtc.start_call", params: ["media_kind": video ? "video" : "audio"])
             rtcSession = decodeJSON(AurumRTCSession.self, from: res)

@@ -23,7 +23,7 @@ public final class AurumScreenCapture: ObservableObject {
     private let encoder = AurumH264Encoder()
     private let sampleQueue = DispatchQueue(label: "com.veltrix.aurum.screen.capture", qos: .userInitiated)
     private var lastSendAt: CFAbsoluteTime = 0
-    private let minInterval: CFAbsoluteTime = 0.125 // ~8 fps
+    private let minInterval: CFAbsoluteTime = 0.030 // Allow capture jitter at 30 fps
     private var outputProxy: StreamOutputProxy?
 
     public init() {}
@@ -52,7 +52,7 @@ public final class AurumScreenCapture: ObservableObject {
             let scale = min(1.0, Double(maxW) / Double(max(display.width, 1)))
             config.width = max(640, Int(Double(display.width) * scale))
             config.height = max(360, Int(Double(display.height) * scale))
-            config.minimumFrameInterval = CMTime(value: 1, timescale: 8)
+            config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
             config.queueDepth = 3
             config.pixelFormat = kCVPixelFormatType_32BGRA
             config.showsCursor = true

@@ -4,6 +4,7 @@ import AVKit
 /// Local network call. Participation always starts with an explicit tap.
 struct TabletCall: View {
     @EnvironmentObject var store: AppStore
+    @ObservedObject private var route = InternetCall.shared
     @ObservedObject private var media = AurumCallMediaBridge.shared
     @ObservedObject private var share = AurumScreenCapture.shared
     @StateObject private var camera = TabletCamera(budget:AurumCallMediaBridge.shared.videoBudget)
@@ -18,7 +19,7 @@ struct TabletCall: View {
     var body: some View {
         ScrollView {
             VStack(spacing:15) {
-                Text("仅限已绑定的两端在同一局域网内使用。双方均需打开通话。加密尚未独立核验。")
+                Text("同一局域网可直接呼叫。跨网络请先连接通话服务。加密尚未独立核验。")
                     .font(.footnote)
                 if media.active {
                     ZStack {
@@ -54,13 +55,20 @@ struct TabletCall: View {
                     if media.peerEndpoint.isEmpty {
                         Button("重新呼叫") { media.announceDedicatedSignal(destination:host) }
                     }
+                    if route.current != nil {
+                        Button(route.waiting ? "等待接听" : "转到另一台设备") { route.move() }.disabled(route.waiting)
+                        Text(route.line).font(.caption)
+                    }
                     Button("挂断",role:.destructive) { end() }
                 } else {
+                    RelaySettings(relationship:store.relationshipId,safety:store.safetyNumber)
+                    Divider()
+                    Text("局域网直连")
                     TextField("可选 · 对方局域网 IP",text:$host).keyboardType(.numbersAndPunctuation)
                     HStack {
                         Button("发起或接听语音") { begin(false) }
                         Button("视频通话") { begin(true) }
-                    }.disabled(busy || !store.bound || store.relationshipId.isEmpty || store.safetyNumber.isEmpty)
+                    }.disabled(busy || route.waiting || route.incoming != nil || !store.bound || store.relationshipId.isEmpty || store.safetyNumber.isEmpty)
                     if !store.bound { Text("请先绑定对方。") }
                     Text(reason)
                 }
@@ -74,7 +82,19 @@ struct TabletCall: View {
         .onChange(of:phase) { state in
             if state == .background { setVideo(false); if share.active || share.starting { share.stop() } }
         }
-        .onDisappear { end() }
+        .onChange(of:media.active) { active in
+            if !active {
+                setVideo(false); pip.stop()
+                if share.active || share.starting { share.stop() }
+            }
+        }
+        .onDisappear {
+            if route.current == nil { end() }
+            else {
+                setVideo(false); pip.stop()
+                if share.active || share.starting { share.stop() }
+            }
+        }
     }
     private func setVideo(_ on: Bool) {
         video = on
@@ -112,7 +132,7 @@ struct TabletCall: View {
         if share.active || share.starting { share.stop() }
         busy = true
         Task { @MainActor in
-            await media.stop()
+            if route.current != nil { await route.hangUp() } else { await media.stop() }
             try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
             busy = false
         }

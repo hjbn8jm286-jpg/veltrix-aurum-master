@@ -28,7 +28,7 @@ def main():
         candidate = candidate.parent/"device"/candidate.name
     info = plistlib.loads((candidate/"Info.plist").read_bytes())
     assert info["CFBundleVersion"] == release.BUILD_NUMBER
-    assert info["UIBackgroundModes"] == ["fetch","audio"]
+    assert info["UIBackgroundModes"] == (["fetch","audio","voip"] if info.get("AurumVoIP") else ["fetch","audio"])
     assert info["BGTaskSchedulerPermittedIdentifiers"] == ["com.veltrix.aurumiv.refresh"]
     info["CFBundleIdentifier"] = bundle
     info["CFBundleSupportedPlatforms"] = ["iPhoneSimulator"]

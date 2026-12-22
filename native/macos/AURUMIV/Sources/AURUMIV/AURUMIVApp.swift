@@ -83,6 +83,11 @@ struct AURUMIVApp: App {
             }
         }
 
+        Window("AURUM IV · 互联网通话",id:"relay-settings") {
+            RelaySettings(relationship:store.bindingStatus.binding?.relationshipId ?? "",safety:store.safetyNumber)
+                .padding(24).frame(minWidth:440,minHeight:280)
+                .disabled(store.isLocked || !store.isBound)
+        }
         // Dedicated native AVFoundation 1:1 private call window
         Window("AURUM IV · 私人通话", id: "call-window") {
             CallWindowView()

@@ -139,12 +139,12 @@ final class RemoteVoiceTests: XCTestCase {
         XCTAssertFalse(budget.cameraReady)
         budget.configure(connected: true, screen: false)
         let first = try XCTUnwrap(budget.reserve(screen: false, elapsed: 1))
-        XCTAssertEqual(first.fps, 8)
+        XCTAssertEqual(first.fps, 30)
         XCTAssertNil(budget.reserve(screen: false, elapsed: 1))
         budget.finish(first, success: true, elapsed: .milliseconds(130))
-        XCTAssertNil(budget.reserve(screen: false, elapsed: 0.20))
+        XCTAssertNil(budget.reserve(screen: false, elapsed: 0.04))
         let second = try XCTUnwrap(budget.reserve(screen: false, elapsed: 1))
-        XCTAssertEqual(second.fps, 4)
+        XCTAssertEqual(second.fps, 15)
         budget.observeAudio(.milliseconds(40))
         budget.configure(connected: true, screen: true)
         XCTAssertFalse(budget.owns(second))
@@ -153,7 +153,7 @@ final class RemoteVoiceTests: XCTestCase {
             let slot = try XCTUnwrap(budget.reserve(screen: true, elapsed: 1))
             budget.finish(second, success: false)
             XCTAssertTrue(budget.owns(slot))
-            XCTAssertEqual(slot.fps, n < 8 ? 2 : (n < 16 ? 4 : 8))
+            XCTAssertEqual(slot.fps, n < 8 ? 8 : (n < 16 ? 15 : 30))
             budget.finish(slot, success: true, elapsed: .milliseconds(10))
         }
         budget.configure(connected: false, screen: false)
@@ -167,7 +167,7 @@ final class RemoteVoiceTests: XCTestCase {
         let pixels = try XCTUnwrap(pixelBuffer)
         let encoder = AurumH264Encoder()
         let decoder = AurumH264Decoder()
-        for (n, rate) in [8, 4, 2, 4, 8].enumerated() {
+        for (n, rate) in [30, 24, 15, 8, 15, 24, 30].enumerated() {
             let frame = try XCTUnwrap(encoder.encode(pixels,
                 time: CMTime(value: Int64(n), timescale: 1), framesPerSecond: rate))
             let decoded = try XCTUnwrap(decoder.decode(frame))

@@ -6,6 +6,8 @@ import UIKit
 
 /// Root: mode chooser → VITA 4-tabs or OPERA 5-tabs (Mac parity).
 struct RootView: View {
+    @ObservedObject private var route = InternetCall.shared
+    @State private var showCall = false
     @EnvironmentObject private var store: AppStore
 
     var body: some View {
@@ -17,6 +19,19 @@ struct RootView: View {
             } else {
                 vitaTabs
             }
+        }
+        .task { CallWake.shared.attach(store) }
+        .onChange(of:store.relationshipId) { _ in CallWake.shared.attach(store) }
+        .onChange(of:store.safetyNumber) { _ in CallWake.shared.attach(store) }
+        .onChange(of:route.incoming) { id in if id != nil { showCall = true } }
+        .onChange(of:route.current) { id in if id == nil { showCall = false } }
+        .overlay(alignment:.top) {
+            if route.current != nil && !showCall {
+                Button("返回通话") { showCall = true }.buttonStyle(.borderedProminent)
+            }
+        }
+        .sheet(isPresented:$showCall) {
+            NavigationStack { TabletCall().environmentObject(store) }
         }
     }
 

@@ -14,7 +14,7 @@ public final class CallVideoBudget: @unchecked Sendable {
     private var connected = false
     private var screen = false
     private var busy: UUID?
-    private var fps = 8
+    private var fps = 30
     private var good = 0
     private var link = 0
     private var local = 0
@@ -40,7 +40,7 @@ public final class CallVideoBudget: @unchecked Sendable {
     func configure(connected: Bool, screen: Bool) {
         lock.withLock {
             if !connected || self.screen != screen { busy = nil }
-            if !connected { fps = 8; good = 0; local = 0; link = 0; fast = 0; stable = 0 }
+            if !connected { fps = 30; good = 0; local = 0; link = 0; fast = 0; stable = 0 }
             self.connected = connected
             self.screen = screen
         }
@@ -50,8 +50,8 @@ public final class CallVideoBudget: @unchecked Sendable {
 
     public func reserve(screen: Bool, elapsed: TimeInterval) -> Slot? {
         lock.withLock {
-            guard connected, self.screen == screen, busy == nil, elapsed >= 1 / Double(fps) else { return nil }
-            let slot = Slot(fps: fps, height: target)
+            guard connected, self.screen == screen, busy == nil, elapsed >= 0.94 / Double(min(fps,[30,24,15][link])) else { return nil }
+            let slot = Slot(fps: min(fps,[30,24,15][link]), height: target)
             busy = slot.id
             return slot
         }
@@ -64,13 +64,13 @@ public final class CallVideoBudget: @unchecked Sendable {
             guard busy == slot.id else { return }
             busy = nil
             let duration = elapsed ?? slot.start.duration(to: .now)
-            if !success || duration > .milliseconds(125) {
+            if !success || duration > .milliseconds(50) {
                 lower()
-            } else if duration < .milliseconds(60) {
+            } else if duration < .milliseconds(25) {
                 fast += 1
                 if fast >= 48 { local = max(0,local - 1); fast = 0 }
                 good += 1
-                if good == 8 { fps = min(8, fps * 2); good = 0 }
+                if good == 8 { fps = fps == 8 ? 15 : 30; good = 0 }
             } else { good = 0; fast = 0 }
         }
     }
@@ -79,7 +79,7 @@ public final class CallVideoBudget: @unchecked Sendable {
         lock.withLock { if connected && duration > .milliseconds(35) { lower() } }
     }
 
-    private func lower() { local = min(2,local+1); fast = 0; fps = max(2, fps / 2); good = 0 }
+    private func lower() { local = min(2,local+1); fast = 0; fps = fps == 30 ? 15 : 8; good = 0 }
 }
 
 extension CallVideoBudget.Slot {

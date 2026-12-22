@@ -23,7 +23,7 @@ public final class AurumScreenCapture: ObservableObject {
     private var generation = UUID()
     private let encoder = AurumH264Encoder()
     private var lastSendAt: CFAbsoluteTime = 0
-    private let minInterval: CFAbsoluteTime = 0.125 // ~8 fps
+    private let minInterval: CFAbsoluteTime = 0.030 // Allow capture jitter at 30 fps
 
     public init() {}
 

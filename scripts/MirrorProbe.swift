@@ -7,7 +7,10 @@ import SwiftUI
 struct MirrorAcceptanceApp:App {
     var body:some Scene {
         WindowGroup {
-            if let invitation = ProcessInfo.processInfo.environment["AURUM_MIRROR_PROBE"] {
+            if ProcessInfo.processInfo.environment["AURUM_LAB_C"] != nil {
+                Text("AURUM · 30 fps 中继与转接测试").task { do { try await RelayTrial().tablet() }
+                    catch { RelayTrial.mark("trial \((error as NSError).code)") } }
+            } else if let invitation = ProcessInfo.processInfo.environment["AURUM_MIRROR_PROBE"] {
                 ProbeView(invitation:invitation)
             } else {
                 Text("AURUM IV · 请由 Mac 启动设备验证")

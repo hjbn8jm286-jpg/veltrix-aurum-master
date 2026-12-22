@@ -1,0 +1,199 @@
+"""Single private pair, independently provisioned devices. No plaintext media."""
+import argparse
+import asyncio
+import json
+import os
+import secrets
+import ssl
+import time
+import uuid
+from pathlib import Path
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
+
+
+class Room:
+    def __init__(self, config):
+        self.users = config['devices']
+        self.sockets = {}
+        self.ring = self.pending = self.live = None
+        self.confirmed = set()
+        self.lock = asyncio.Lock()
+        self.cooldown = {}
+        self.push = config.get('push')
+        self.tokens = {}
+        self.tasks = set()
+
+    def spawn(self, task):
+        t = asyncio.create_task(task)
+        self.tasks.add(t)
+        t.add_done_callback(self.tasks.discard)
+
+    async def notify(self, names, text):
+        for name in names:
+            ws = self.sockets.get(name)
+            if ws:
+                try:
+                    await asyncio.wait_for(ws.send(text), 2)
+                except (ConnectionClosed, TimeoutError):
+                    self.spawn(ws.close())
+
+    async def wake(self, name, call):
+        if not self.push or name not in self.tokens:
+            return
+        import httpx
+        p = self.push
+        host = 'api.sandbox.push.apple.com' if p.get('sandbox') else 'api.push.apple.com'
+        ctx = ssl.create_default_context()
+        ctx.load_cert_chain(p['certificate'], p['key'])
+        try:
+            async with httpx.AsyncClient(http2=True, verify=ctx, timeout=5, trust_env=False) as client:
+                result = await client.post('https://'+host+'/3/device/'+self.tokens[name],
+                    headers={'apns-push-type':'voip','apns-topic':p['bundle']+'.voip',
+                             'apns-expiration':'0','apns-priority':'10'},
+                    json={'aps':{},'call':call, 'expires':int(time.time())+25})
+                if result.status_code != 200:
+                    print('APNs rejected', result.status_code, flush=True)
+        except (OSError, httpx.HTTPError):
+            print('APNs transport error', flush=True)
+
+    async def abort(self):
+        if self.pending:
+            old, self.pending = self.pending, None
+            await self.notify(set(old[1:]) | (set(self.live[1:]) if self.live else set()), 'abort '+old[0])
+        if self.ring:
+            old, self.ring = self.ring, None
+            await self.notify(old[1:], 'cancel '+old[0])
+        self.confirmed.clear()
+
+    async def timeout(self, call, seconds):
+        await asyncio.sleep(seconds)
+        async with self.lock:
+            if (self.ring and self.ring[0] == call) or (self.pending and self.pending[0] == call):
+                await self.abort()
+
+    async def hangup(self, name):
+        if self.live and name in self.live[1:]:
+            old,self.live = self.live,None
+            await self.abort()
+            await self.notify(old[1:], 'end '+old[0])
+        elif any(group and name in group[1:] for group in [self.pending,self.ring]):
+            await self.abort()
+
+    async def handle(self, name, data):
+        if isinstance(data, bytes):
+            if len(data) <= 37 or data[0] not in (0,1,2):
+                return
+            group = self.live if data[0] == 2 else self.pending
+            if group and name in group[1:] and group[0].encode() == data[1:37]:
+                await self.notify([group[1] if group[2] == name else group[2]],data)
+            return
+        if len(data)>512:
+            return
+        cmd,_,arg = data.partition(' ')
+        if cmd == 'token':
+            if len(arg)==64 and all(c in '0123456789abcdef' for c in arg):
+                self.tokens[name]=arg
+            elif arg=='clear':
+                self.tokens.pop(name,None)
+        elif cmd in ('dial','move'):
+            move = cmd=='move'
+            if self.pending or self.ring or bool(self.live)!=move or (move and name not in self.live[1:]):
+                return await self.notify([name],'busy')
+            if time.monotonic()<self.cooldown.get((name,cmd),0):
+                return await self.notify([name],'busy')
+            targets=[n for n,d in self.users.items() if n!=name and
+                     (d['side']==self.users[name]['side'])==move]
+            if not targets:
+                return await self.notify([name],'unavailable')
+            call=str(uuid.uuid4())
+            self.cooldown[name,cmd]=time.monotonic()+3
+            self.ring=(call,name,*targets)
+            self.spawn(self.timeout(call,30))
+            await self.notify([name],'waiting '+call)
+            await self.notify(targets,('transfer ' if move else 'ring ')+call)
+            for target in targets:
+                self.spawn(self.wake(target,call))
+        elif cmd=='accept' and self.ring and self.ring[0]==arg and name in self.ring[2:]:
+            _,source,*targets=self.ring
+            self.ring=None
+            other=next(n for n in self.live[1:] if n!=source) if self.live else source
+            await self.notify([n for n in targets if n!=name],'cancel '+arg)
+            self.pending=(arg,other,name)
+            self.confirmed.clear()
+            self.spawn(self.timeout(arg,10))
+            await self.notify([name,other],'prepare '+arg)
+        elif cmd=='ready' and self.pending and self.pending[0]==arg and name in self.pending[1:]:
+            self.confirmed.add(name)
+            if len(self.confirmed)==2:
+                old,self.live,self.pending=self.live,self.pending,None
+                await self.notify(self.live[1:],'commit '+arg)
+                if old:
+                    await self.notify(set(old[1:])-set(self.live[1:]),'moved '+old[0])
+        elif cmd=='reject' and self.ring and self.ring[0]==arg and name in self.ring[1:]:
+            await self.abort()
+        elif cmd=='end':
+            await self.hangup(name)
+
+    async def client(self, ws):
+        name=None
+        try:
+            login=await asyncio.wait_for(ws.recv(),5)
+            if not isinstance(login,str) or len(login)>150 or not login.isascii():
+                return
+            name=next((n for n,d in self.users.items() if secrets.compare_digest(d['token'],login)),None)
+            if not name:
+                return
+            async with self.lock:
+                if name in self.sockets:
+                    return
+                self.sockets[name]=ws
+                await self.notify([name],'online')
+                if self.ring and name in self.ring[2:]:
+                    await self.notify([name],('transfer ' if self.live else 'ring ')+self.ring[0])
+            async for message in ws:
+                async with self.lock:
+                    await self.handle(name,message)
+        except (ConnectionClosed,TimeoutError):
+            pass
+        finally:
+            async with self.lock:
+                if self.sockets.get(name) is ws:
+                    self.sockets.pop(name)
+                    if not self.ring or name not in self.ring[2:]:
+                        await self.hangup(name)
+
+
+async def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('config',type=Path)
+    p.add_argument('--init',action='store_true')
+    p.add_argument('--bind',default='127.0.0.1')
+    p.add_argument('--port',type=int,default=9443)
+    p.add_argument('--cert')
+    p.add_argument('--key')
+    a=p.parse_args()
+    if a.init:
+        with os.fdopen(os.open(a.config,os.O_WRONLY|os.O_EXCL|os.O_CREAT,0o600),'w') as f:
+            json.dump({'devices':{name:{'side':name[0],'token':secrets.token_urlsafe(32)}
+                    for name in ['a_mac','a_tablet','b_mac','b_tablet']}},f,indent=2)
+        return
+    config=json.loads(a.config.read_text())
+    entries = list(config['devices'].values())
+    tokens = [d['token'] for d in entries]
+    if ({d['side'] for d in entries} != {'a','b'} or len(tokens) != len(set(tokens)) or
+            any(not t.isascii() or not 32 <= len(t) <= 128 for t in tokens)):
+        p.error('Provide two sides with unique device credentials')
+    if not a.cert or not a.key:
+        p.error('Specify --cert and --key for WSS')
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(a.cert,a.key)
+    async with serve(Room(config).client,a.bind,a.port,ssl=ctx,compression=None,
+                     max_size=200000,max_queue=12,open_timeout=6,ping_interval=15,origins=[None]) as server:
+        print('listening',server.sockets[0].getsockname()[1],flush=True)
+        await server.serve_forever()
+
+
+if __name__=='__main__':
+    asyncio.run(main())

@@ -1,0 +1,110 @@
+import asyncio
+from unittest.mock import AsyncMock, patch
+import secrets
+import ssl
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
+from server import Room
+
+
+class TestRoom(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        key,cert = (Path(tmp.name)/name for name in ('test.key','test.crt'))
+        subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+                        '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1',
+                        '-keyout',key,'-out',cert],check=True,capture_output=True)
+        server=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.load_cert_chain(cert,key)
+        self.key,self.cert=key,cert
+        self.client=ssl.create_default_context(cafile=cert)
+        self.devices={name:{'token':secrets.token_urlsafe(32),'side':name[0]} for name in ('a1','a2','b1')}
+        self.room=Room({'devices':self.devices})
+        service=await self.enterAsyncContext(serve(self.room.client,'127.0.0.1',0,ssl=server,origins=[None]))
+        self.url='wss://127.0.0.1:%s'%service.sockets[0].getsockname()[1]
+
+    async def link(self,name):
+        ws=await self.enterAsyncContext(connect(self.url,ssl=self.client,proxy=None))
+        await ws.send(self.devices[name]['token'] if name else 'invalid')
+        self.assertEqual(await asyncio.wait_for(ws.recv(),3),'online')
+        return ws
+
+    async def test_push_payload_offline(self):
+        self.room.tokens['a2']='0'*64
+        self.room.push={'sandbox':True,'bundle':'com.example.aurum',
+                        'certificate':self.cert,'key':self.key}
+        with patch('httpx.AsyncClient.post',new_callable=AsyncMock) as post:
+            post.return_value.status_code=200
+            await self.room.wake('a2','synthetic')
+            request=post.await_args
+            self.assertEqual(request.args[0],'https://api.sandbox.push.apple.com/3/device/'+'0'*64)
+            self.assertEqual(request.kwargs['headers']['apns-topic'],'com.example.aurum.voip')
+            self.assertEqual(request.kwargs['headers']['apns-push-type'],'voip')
+            self.assertEqual(request.kwargs['headers']['apns-expiration'],'0')
+            self.assertEqual(set(request.kwargs['json']),{'aps','call','expires'})
+
+    async def test_auth(self):
+        with self.assertRaises(ConnectionClosed):
+            await self.link(None)
+        first=await self.link('a1')
+        with self.assertRaises(ConnectionClosed):
+            await self.link('a1')
+        self.assertTrue(first)
+
+    async def make_call(self):
+        a,b,c=await self.link('a1'),await self.link('b1'),await self.link('a2')
+        await a.send('dial')
+        call=(await a.recv()).split()[1]
+        self.assertEqual(await b.recv(),'ring '+call)
+        await b.send('accept '+call)
+        for peer in (a,b):
+            self.assertEqual(await peer.recv(),'prepare '+call)
+            await peer.send('ready '+call)
+        for peer in (a,b):
+            self.assertEqual(await peer.recv(),'commit '+call)
+        return a,b,c,call
+
+    async def test_rollback(self):
+        a,b,c,old=await self.make_call()
+        await a.send('move')
+        new=(await a.recv()).split()[1]
+        self.assertEqual(await c.recv(),'transfer '+new)
+        await c.send('accept '+new)
+        self.assertEqual(await b.recv(),'prepare '+new)
+        await c.send('ready '+new)
+        frame=b'\x02'+old.encode()+secrets.token_bytes(256)
+        await c.send(frame)
+        await a.send(frame)
+        self.assertEqual(await b.recv(),frame)
+        await c.close()
+        self.assertEqual(await a.recv(),'abort '+new)
+        self.assertEqual(await b.recv(),'abort '+new)
+        await b.send(frame)
+        self.assertEqual(await a.recv(),frame)
+        self.assertEqual(self.room.live[0],old)
+
+    async def test_handoff(self):
+        a,b,c,old=await self.make_call()
+        await a.send('move')
+        new=(await a.recv()).split()[1]
+        self.assertEqual(await c.recv(),'transfer '+new)
+        await c.send('accept '+new)
+        for peer in (c,b):
+            self.assertEqual(await peer.recv(),'prepare '+new)
+            await peer.send('ready '+new)
+        self.assertEqual(await a.recv(),'moved '+old)
+        for peer in (c,b):
+            self.assertEqual(await peer.recv(),'commit '+new)
+        await a.send(b'\x02'+old.encode()+b'stale')
+        await b.send('end')
+        self.assertEqual(await c.recv(),'end '+new)
+
+
+if __name__ == '__main__':
+    unittest.main()

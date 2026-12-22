@@ -83,6 +83,7 @@ struct AURUMIVPhysicalApp: App {
         if unsigned_output is None:
             raise ValueError("Probe must have an independent bundle")
         main_swift.write_bytes((ROOT / "scripts/MirrorProbe.swift").read_bytes())
+        swift_files.append(str(ROOT / "scripts/RelayTrial.swift"))
     if unsigned_output is None and destination.exists():
         shutil.rmtree(destination)
     destination.mkdir(parents=True, exist_ok=False)

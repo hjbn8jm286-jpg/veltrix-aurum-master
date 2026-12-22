@@ -10,6 +10,7 @@ struct CallWindowView: View {
     @EnvironmentObject private var store: AurumAppStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var route = InternetCall.shared
     @ObservedObject private var mediaBridge = AurumCallMediaBridge.shared
     @ObservedObject private var screenCapture = AurumScreenCapture.shared
 
@@ -186,7 +187,7 @@ struct CallWindowView: View {
                 Button {
                     let next = !mediaBridge.isMuted
                     mediaBridge.setMuted(next)
-                    Task { await store.toggleCallMute(next) }
+                    if route.current == nil { Task { await store.toggleCallMute(next) } }
                 } label: {
                     Label(muted ? "取消静音" : "静音", systemImage: muted ? "mic.slash.fill" : "mic.fill")
                 }
@@ -195,7 +196,7 @@ struct CallWindowView: View {
                 Button {
                     cameraEnabled.toggle()
                     mediaBridge.setCameraEnabled(cameraEnabled)
-                    Task { await store.toggleCallCamera(cameraEnabled) }
+                    if route.current == nil { Task { await store.toggleCallCamera(cameraEnabled) } }
                 } label: {
                     Label(cameraEnabled ? "关闭摄像头" : "开启摄像头", systemImage: cameraEnabled ? "video.fill" : "video.slash.fill")
                 }
@@ -214,7 +215,9 @@ struct CallWindowView: View {
                     let next = !screenCapture.active
                     screenSharing = next
                     Task {
-                        await store.toggleCallScreenShare(next)
+                        if route.current != nil {
+                            if next { await screenCapture.start() } else { await screenCapture.stop() }
+                        } else { await store.toggleCallScreenShare(next) }
                         screenSharing = screenCapture.active
                         if screenCapture.active {
                             cameraPermissionNote = screenCapture.statusLine
@@ -230,6 +233,9 @@ struct CallWindowView: View {
                 .tint(screenCapture.active ? AurumColors.accent(for: scheme) : nil)
                 .help("ScreenCaptureKit 采集主屏 → H.264 → SFrame（需屏幕录制权限；非 SFU）")
 
+                if route.current != nil {
+                    Button(route.waiting ? "等待接听" : "转到另一台设备") { route.move() }.disabled(route.waiting)
+                } else {
                 Menu {
                     let roster = Set(mediaBridge.continuumRosterDevices)
                     let fromStore = store.devices.filter { $0.status == "active" }.map(\.deviceId)
@@ -257,12 +263,14 @@ struct CallWindowView: View {
                     Label("CONTINUUM 接力", systemImage: "arrow.triangle.branch")
                 }
                 .help("仅限已授权且版本兼容的设备。等待确认时保留本机通话。")
+                }
 
                 Spacer()
 
                 Button(role: .destructive) {
                     Task {
-                        await store.endPrivateCall()
+                        if route.current != nil { await route.hangUp() }
+                        else { await store.endPrivateCall() }
                         dismiss()
                     }
                 } label: {
@@ -275,8 +283,11 @@ struct CallWindowView: View {
             .background(AurumColors.card(for: scheme))
         }
         .onAppear {
-            cameraEnabled = store.rtcSession?.videoEnabled ?? (store.rtcSession?.mediaKind == "video")
+            cameraEnabled = route.current == nil && (store.rtcSession?.videoEnabled ?? (store.rtcSession?.mediaKind == "video"))
             mediaBridge.setCameraEnabled(cameraEnabled)
+        }
+        .onChange(of:route.current) { id in
+            if id == nil { cameraEnabled = false; dismiss() }
         }
         .onDisappear {
             CallPanel.shared.close()

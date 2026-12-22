@@ -1,0 +1,310 @@
+import Foundation
+import CryptoKit
+import SwiftUI
+
+/// One websocket per installation. The relay forwards opaque ACS1 and SFrame records.
+@MainActor public final class InternetCall: ObservableObject {
+    public static let shared = InternetCall()
+    @Published public private(set) var online = false
+    @Published public private(set) var current: String?
+    @Published public private(set) var incoming: String?
+    @Published public private(set) var line = "未连接通话服务"
+    @Published public private(set) var waiting = false
+    @Published public private(set) var transferred = false
+    public var onIncoming: ((String)->Void)?
+    public var onEnded: (()->Void)?
+    public var onConnected: (()->Void)?
+    private var channel: URLSessionWebSocketTask?
+    private var reader: Task<Void,Never>?
+    private var relation = "", safety = ""
+    private var cipher: AurumSFrameCipher?
+    private var authorized = false
+    private var voipToken = ""
+    private weak var media: AurumCallMediaBridge?
+    private final class Candidate {
+        let id: String
+        let mine = Curve25519.KeyAgreement.PrivateKey()
+        var cipher: AurumSFrameCipher?
+        var confirmed = false
+        init(_ id:String) { self.id = id }
+    }
+    private var candidate: Candidate?
+    public init() {}
+    public func registerPush(_ value:String) {
+        voipToken = value
+        if online { command("token "+(value.isEmpty ? "clear" : value)) }
+    }
+    func connect(url:URL,token:String,relationship:String,safety:String,
+                        media:AurumCallMediaBridge,session:URLSession? = nil) throws {
+        guard channel == nil, !media.active, !relationship.isEmpty, !safety.isEmpty,
+              url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              token.count >= 32, token.count <= 128,
+              url.scheme == "wss" else {
+            throw URLError(.badURL)
+        }
+        self.media = media
+        relation = relationship
+        self.safety = safety
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 30
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        let client = session ?? URLSession(configuration:config,delegate:NoRedirect(),delegateQueue:nil)
+        let socket = client.webSocketTask(with:url)
+        socket.maximumMessageSize = 200000
+        channel = socket
+        line = "连接中…"
+        socket.resume()
+        reader = Task { [weak self] in
+            defer { client.finishTasksAndInvalidate() }
+            do {
+                try await socket.send(.string(token))
+                while !Task.isCancelled {
+                    let message = try await socket.receive()
+                    guard let self, self.channel === socket else { return }
+                    switch message {
+                    case .string(let text): try await self.control(text)
+                    case .data(let bytes): try await self.receive(bytes)
+                    @unknown default: throw URLError(.cannotParseResponse)
+                    }
+                }
+            } catch {
+                guard let self, self.channel === socket else { return }
+                await self.disconnect()
+                self.line = "连接中断，请检查服务器与设备凭据（\((error as NSError).code)）"
+            }
+        }
+    }
+    public func unregister() async {
+        if online { try? await channel?.send(.string("token clear")) }
+        voipToken = ""
+        await disconnect()
+    }
+    public func disconnect() async {
+        let socket = channel
+        channel = nil
+        reader?.cancel(); reader = nil
+        socket?.cancel(with:.normalClosure,reason:nil)
+        online = false
+        relation = ""; safety = ""
+        await finish()
+        line = "已断开"
+    }
+    private func command(_ text:String) {
+        guard let socket = channel else { return }
+        Task { [weak self] in
+            guard self?.channel === socket else { return }
+            do { try await socket.send(.string(text)) }
+            catch { if self?.channel === socket { await self?.disconnect() } }
+        }
+    }
+    public func dial() {
+        guard online, current == nil, !waiting, incoming == nil, media?.active == false else { return }
+        transferred = false
+        authorized = true; waiting = true; line = "正在呼叫"
+        command("dial")
+    }
+    public func move() {
+        guard current != nil, !waiting else { return }
+        waiting = true; line = "等待另一台设备接听，当前通话继续"
+        command("move")
+    }
+    public func accept() {
+        guard let id = incoming, media?.active == false else { return }
+        transferred = false
+        incoming = nil; authorized = true; waiting = true; line = "正在验证对端"
+        command("accept "+id)
+    }
+    public func reject() {
+        guard let id = incoming else { return }
+        incoming = nil; command("reject "+id)
+        onEnded?()
+    }
+    public func hangUp() async {
+        try? await channel?.send(.string("end"))
+        await finish()
+    }
+    func detached() {
+        guard current != nil else { return }
+        command("end")
+        clear()
+        onEnded?()
+    }
+    private func clear() {
+        cipher = nil; current = nil; candidate = nil; authorized = false
+        incoming = nil; waiting = false
+        line = online ? "通话服务在线" : "离线"
+    }
+    private func finish() async {
+        let active = current != nil
+        clear()
+        if active, let media, media.internet === self { await media.stop() }
+        onEnded?()
+    }
+    private func control(_ text:String) async throws {
+        let fields = text.split(separator:" ",maxSplits:1)
+        let id = fields.count == 2 ? String(fields[1]) : ""
+        guard let event = fields.first else { return }
+        switch event {
+        case "online":
+            online = true; line = "通话服务在线"
+            if !voipToken.isEmpty { registerPush(voipToken) }
+            onConnected?()
+        case "busy","unavailable":
+            waiting = false; authorized = current != nil; line = "对端忙或没有备用设备"
+        case "ring","transfer":
+            guard UUID(uuidString:id) != nil, current == nil, !waiting, media?.active == false else {
+                command("reject "+id); return
+            }
+            incoming = id
+            line = event == "ring" ? "私人来电" : "另一台设备请求转接"
+            onIncoming?(id)
+        case "prepare":
+            guard authorized, UUID(uuidString:id) != nil, candidate == nil,
+                  media?.active == false || media?.internet === self else { command("end"); return }
+            let c = Candidate(id)
+            candidate = c
+            let offer = AurumCallSignalChannel.Offer(host:id,mediaPort:1,relationshipId:relation,
+                ephemeralPublicB64:c.mine.publicKey.rawRepresentation.base64EncodedString(),directionalKeys:true)
+            try await write(0,id,AurumCallSignalChannel.seal(offer:offer,key:signalKey))
+        case "commit":
+            guard let c = candidate, c.id == id, c.confirmed, let key = c.cipher,
+                  let media else { throw URLError(.cannotParseResponse) }
+            let replacing = current != nil
+            candidate = nil; cipher = key; current = id; waiting = false
+            if replacing {
+                media.relayReplaced()
+            } else {
+                guard !media.active else { throw URLError(.cancelled) }
+                await media.start(relationshipId:relation,safetyNumber:safety,relay:self)
+            }
+            line = "已接通 · 加密中继"
+        case "cancel","abort":
+            waiting = false; candidate = nil; incoming = nil; authorized = current != nil
+            line = current == nil ? "呼叫已取消" : "转接未完成，原通话继续"
+            if current == nil { onEnded?() }
+        case "end","moved":
+            guard current == id else { return }
+            await finish()
+            transferred = event == "moved"
+            line = transferred ? "已在另一台设备接听" : "通话结束"
+        default: break
+        }
+    }
+    private var signalKey: SymmetricKey {
+        AurumCallSignalChannel.deriveSignalKey(relationshipId:relation,safetyNumber:safety)
+    }
+    private func write(_ type:UInt8,_ id:String,_ packet:Data) async throws {
+        guard let channel else { throw URLError(.notConnectedToInternet) }
+        try await channel.send(.data(Data([type])+Data(id.utf8)+packet))
+    }
+    func send(_ data:Data,kind:AurumSFrameCipher.MediaKind) async throws -> Data {
+        guard let current, let cipher, data.count <= 190000 else { throw URLError(.dataLengthExceedsMaximum) }
+        let sealed = try cipher.seal(payload:data,kind:kind)
+        try await write(2,current,sealed)
+        return sealed
+    }
+    private func receive(_ data:Data) async throws {
+        guard data.count > 37, let id = String(data:data[1..<37],encoding:.utf8) else { return }
+        let body = Data(data.dropFirst(37))
+        if data[0] == 2 {
+            guard id == current, let frame = try? cipher?.open(packet:body) else { return }
+            media?.receiveInternet(frame.kind,frame.payload,frame.kid,frame.counter)
+            return
+        }
+        guard let c = candidate,c.id == id else { return }
+        if data[0] == 0, c.cipher == nil,
+           let offer = try? AurumCallSignalChannel.open(packet:body,key:signalKey,expectedRelationshipId:relation),
+           offer.host == id,offer.directionalKeys,let encoded = offer.ephemeralPublicB64,
+           let peer = Data(base64Encoded:encoded),
+           let master = try? AurumCallMediaBridge.deriveEphemeralMaster(relationshipId:relation,safetyNumber:safety,
+                    localPrivate:c.mine,peerPublicRaw:peer),
+           let key = try? AurumCallMediaBridge.directionalCipher(master:master,local:c.mine.publicKey.rawRepresentation,peer:peer) {
+            c.cipher = key
+            try await write(1,id,key.seal(payload:Data(id.utf8),kind:.audioPCM16))
+        } else if data[0] == 1,!c.confirmed,let proof = try? c.cipher?.open(packet:body),
+                  proof.kind == .audioPCM16,proof.payload == Data(id.utf8) {
+            c.confirmed = true
+            command("ready "+id)
+        }
+    }
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+public struct RelaySettings: View {
+    @ObservedObject private var route = InternetCall.shared
+    @State private var address = ""
+    @State private var credential = ""
+    @State private var failure = ""
+    let relationship:String
+    let safety:String
+    public init(relationship:String,safety:String) {
+        self.relationship = relationship
+        self.safety = safety
+    }
+    public var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("互联网通话").font(.headline)
+            Text(route.line).font(.callout)
+            if !route.online {
+                TextField("wss:// 通话服务器",text:$address).textFieldStyle(.roundedBorder)
+                SecureField("本设备专用凭据",text:$credential).textFieldStyle(.roundedBorder)
+                Button("连接") {
+                    do {
+                        guard let url = URL(string:address) else { throw URLError(.badURL) }
+                        try route.connect(url:url,token:credential,relationship:relationship,
+                                          safety:safety,media:.shared)
+                        #if os(iOS)
+                        CallWake.shared.enable(url:url,token:credential,relation:relationship)
+                        #endif
+                        credential = ""; failure = ""
+                    } catch { failure = "请先绑定对方，检查 WSS 地址和设备凭据。" }
+                }.disabled(relationship.isEmpty || safety.isEmpty || credential.isEmpty)
+                if !failure.isEmpty { Text(failure).foregroundColor(.orange) }
+            } else if route.current == nil {
+                if route.incoming != nil {
+                    HStack {
+                        Button("接听语音") {
+                            #if os(iOS)
+                            CallWake.shared.answer()
+                            #else
+                            route.accept()
+                            #endif
+                        }
+                        Button("拒接",role:.destructive) { route.reject() }
+                    }
+                } else if route.waiting {
+                    Button("取消呼叫") { Task { await route.hangUp() } }
+                } else {
+                    Button("呼叫对方") {
+                        #if os(iOS)
+                        CallWake.shared.prepareAudio()
+                        #endif
+                        route.dial()
+                    }
+                }
+            }
+            if route.current == nil {
+                Button("断开并注销本机来电") {
+                    Task {
+                        #if os(iOS)
+                        CallWake.shared.disable()
+                        #endif
+                        await route.unregister()
+                    }
+                }.font(.caption)
+            }
+            #if os(iOS)
+            Text(CallWake.enabled ? "系统来电已配置，设备凭据存入本机钥匙串。" : "此安装包没有推送权限，仅应用连接期间可接听。").font(.caption)
+            #endif
+            Text("每台设备使用不同凭据。另一台设备需要绑定同一关系并连接同一服务，才能接收转接。").font(.caption)
+        }
+    }
+}
