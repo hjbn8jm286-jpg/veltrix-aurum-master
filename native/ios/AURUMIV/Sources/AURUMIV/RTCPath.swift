@@ -27,6 +27,23 @@ struct RTCRecovery {
         supported && attempt < 2 && (paused || !available)
     }
 
+    static func relayOnly(attempt: Int, forced: Bool) -> Bool {
+        // The TCP retry can escape blocked UDP. Re-open all candidates on
+        // the last retry so a transient outage cannot pin a call to TURN.
+        forced || attempt == 1
+    }
+
+    private var slowSince: ContinuousClock.Instant?
+    mutating func slowTCPRetry(attempt: Int, forced: Bool, rtt: Double?,
+                               at now: ContinuousClock.Instant = .now) -> Bool {
+        guard attempt == 1, !forced, let rtt, rtt >= 0.45 else {
+            slowSince = nil
+            return false
+        }
+        if slowSince == nil { slowSince = now }
+        return (slowSince ?? now).duration(to:now) >= .seconds(6)
+    }
+
     private var last: UInt8?
     private var count = 0
     private var previousStall: ContinuousClock.Instant?
@@ -90,6 +107,7 @@ struct RTCRecovery {
     private var lastReply = ContinuousClock.now
     private var pending = [UInt8:ContinuousClock.Instant]()
     private var sequence:UInt8 = 0
+    private var retryDeadline: ContinuousClock.Instant?
     private var watchdog: Task<Void,Never>?
     private(set) var sent = 0, received = 0, dropped = 0
     var signal: ((IceMessage)->Void)?
@@ -108,7 +126,15 @@ struct RTCRecovery {
                 while !Task.isCancelled {
                     do { try await Task.sleep(for:.seconds(1)) } catch {return}
                     guard let self, let grant = self.grant, self.attempt < 2 else {return}
-                    if self.available && !self.paused { self.lastProgress = .now; continue }
+                    if self.available && !self.paused {
+                        self.lastProgress = .now
+                        if self.peerSupportsRetry && self.health.slowTCPRetry(
+                            attempt:self.attempt, forced:self.forcedRelay, rtt:self.smoothedRTT) {
+                            self.retry(grant)
+                        }
+                        continue
+                    }
+                    _ = self.health.slowTCPRetry(attempt:self.attempt,forced:self.forcedRelay,rtt:nil)
                     guard self.lastProgress.duration(to:.now) > .seconds(13 + self.attempt * 5),
                           self.peerSupportsRetry || !self.descriptionSet else {continue}
                     self.retry(grant)
@@ -132,7 +158,7 @@ struct RTCRecovery {
 
     private func open(_ grant:IceGrant) {
         lastProgress = .now
-        let relayOnly = forcedRelay || attempt > 0
+        let relayOnly = RTCRecovery.relayOnly(attempt:attempt,forced:forcedRelay)
         selected = relayOnly ? "WebRTC · TURN" : "WebRTC"
         offerer = grant.offer
         relayed = relayOnly
@@ -232,12 +258,17 @@ struct RTCRecovery {
                         self.paused = true
                         self.route?("WSS")
                         if self.health.stall() && self.attempt == 0 && self.peerSupportsRetry {
-                            if self.offerer, let grant = self.grant {
-                                self.retry(grant)
-                                return
-                            }
-                            self.signal?(.init(kind:"degraded",value:"",attempt:self.attempt))
+                            // Keep the existing ICE pair probing during a short outage.
+                            self.retryDeadline = .now + .seconds(2)
                         }
+                    }
+                    if self.paused, let deadline = self.retryDeadline, ContinuousClock.now >= deadline {
+                        self.retryDeadline = nil
+                        if self.offerer, let grant = self.grant {
+                            self.retry(grant)
+                            return
+                        }
+                        self.signal?(.init(kind:"degraded",value:"",attempt:self.attempt))
                     }
                     self.sequence &+= 1
                     self.pending = self.pending.filter { $0.value.duration(to:.now) < .seconds(3) }
@@ -270,6 +301,7 @@ struct RTCRecovery {
         descriptionSet = false
         paused = false
         smoothedRTT = nil
+        retryDeadline = nil
         health = RTCRecovery()
         pending.removeAll()
         published = false
@@ -306,6 +338,7 @@ struct RTCRecovery {
                         self.lastReply = .now
                     }
                     if self.paused && self.health.accept(id,rtt:rtt,relayed:self.relayed) {
+                        self.retryDeadline = nil
                         self.paused = false
                         self.protectUntil = .now + .seconds(2)
                         self.update()

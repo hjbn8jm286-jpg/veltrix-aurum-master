@@ -87,7 +87,6 @@ struct CallRouteHold {
         let previous = regions.firstIndex { $0 === udp }
         let best = RegionScore.choose(regions.map { $0.usable ? $0.score.cost : nil },current:previous)
         udp = best.map { regions[$0] }
-        if best != previous && mediaPath == "UDP-Relay" { media?.videoBudget.resetBaseline() }
         let winner = RelayChoice.useDatagrams(usable:udp?.usable == true,preferred:preferDatagrams,
             current:mediaPath == "UDP-Relay",rtcActive:rtcLabel != "WSS",
             udp:udp?.score.cost,rtc:rtc?.smoothedRTT)
@@ -95,12 +94,9 @@ struct CallRouteHold {
                                  bothAvailable:udp?.usable == true && rtcLabel != "WSS" && mediaPath != "WSS",
                                  forced:preferDatagrams)
         let next = useUDP ? "UDP-Relay" : rtcLabel
-        guard next != mediaPath else { return }
-        // Switching between two proven relays should not restart the resolution ladder.
-        if next == "WSS" || mediaPath == "WSS" || next == "WebRTC · UDP" || mediaPath == "WebRTC · UDP" {
-            media?.mediaPathReady()
-            media?.videoBudget.beginRelay(rtc:next != "WSS")
-        }
+        guard next != mediaPath || (next == "UDP-Relay" && best != previous) else { return }
+        // Retire outstanding probes from the previous route, but keep congestion limits.
+        media?.mediaPathReady(wasRelay:mediaPath != "WSS", isRelay:next != "WSS")
         mediaPath = next
     }
     var allowRTC = true

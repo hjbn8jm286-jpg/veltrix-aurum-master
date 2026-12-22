@@ -18,12 +18,25 @@ import UIKit
         #endif
     }
     var decoded = 0, all = 0, mid = 0, low = 0
+    private var activated: ContinuousClock.Instant?
+    private var activation: AnyCancellable?
+    private(set) var firstFrameMS = -1
+    private(set) var firstFullMS = -1
     var last: ContinuousClock.Instant?
     var worst = Duration.zero
     var observation: AnyCancellable?
     init() {
+        activation = bridge.$active.sink { [weak self] active in
+            if active { self?.activated = .now }
+        }
         observation = bridge.$remotePreviewImage.sink { [weak self] image in
             guard let self, let image else { return }
+            if let activated = self.activated, self.firstFullMS < 0 {
+                let elapsed = activated.duration(to:.now).components
+                let ms = Int(elapsed.seconds)*1000 + Int(elapsed.attoseconds/1_000_000_000_000_000)
+                if self.firstFrameMS < 0 { self.firstFrameMS = ms }
+                if image.height == 1080 { self.firstFullMS = ms }
+            }
             self.all += 1; if image.height == 720 { self.mid += 1 }; if image.height == 480 {self.low += 1}; if image.height == 1080 { self.decoded += 1 }
             if let last = self.last { self.worst = max(self.worst,last.duration(to:.now)) }
             self.last = .now
@@ -119,7 +132,7 @@ import UIKit
         #if os(iOS)
         let output = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("rtc-result.json")
         let elapsed = start.duration(to:.now).components
-        let stats: [String:Any] = ["total":all,"full":decoded,"mid":mid,"low":low,
+        let stats: [String:Any] = ["firstFrameMS":firstFrameMS,"firstFullMS":firstFullMS,"total":all,"full":decoded,"mid":mid,"low":low,
             "seconds":Double(elapsed.seconds)+Double(elapsed.attoseconds)/1e18,
             "gap":Double(worst.components.seconds)+Double(worst.components.attoseconds)/1e18]
         try JSONSerialization.data(withJSONObject:stats).write(to:output,options:.atomic)
@@ -149,10 +162,11 @@ import UIKit
                 guard caller.bridge.active else {throw URLError(.networkConnectionLost)}
                 caller.worst = max(caller.worst,(caller.last ?? start).duration(to:.now))
                 if i % 10 == 0 {
-                    print("elapsed",i,"frames",caller.all,"1080",caller.decoded,"720",caller.mid,"480",caller.low,"gap",caller.worst,"rtc",caller.route.rtcVideo,"udp",caller.route.udpVideo,"wss",caller.route.wssVideo)
+                    print("elapsed",i,"frames",caller.all,"1080",caller.decoded,"720",caller.mid,"480",caller.low,"gap",caller.worst,"rtc",caller.route.rtcVideo,"udp",caller.route.udpVideo,"wss",caller.route.wssVideo,caller.bridge.qualityLine)
                     fflush(stdout)
                 }
             }
+            print("firstFrameMS",caller.firstFrameMS,"firstFullMS",caller.firstFullMS)
             await caller.route.hangUp()
             await caller.route.disconnect()
             return

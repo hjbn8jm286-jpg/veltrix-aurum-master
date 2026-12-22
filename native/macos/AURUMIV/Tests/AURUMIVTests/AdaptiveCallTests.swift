@@ -29,6 +29,57 @@ final class AdaptiveCallTests: XCTestCase {
         XCTAssertGreaterThan(first.cost,second.cost)
     }
 
+    func testFinalICEAttemptReopensCandidatesUnlessRelayForced() {
+        for n in 0...2 {
+            XCTAssertTrue(RTCRecovery.relayOnly(attempt:n,forced:true))
+            XCTAssertEqual(RTCRecovery.relayOnly(attempt:n,forced:false),n == 1)
+        }
+        let t = ContinuousClock.now
+        var r = RTCRecovery()
+        XCTAssertFalse(r.slowTCPRetry(attempt:1,forced:false,rtt:0.65,at:t))
+        XCTAssertFalse(r.slowTCPRetry(attempt:1,forced:false,rtt:0.09,at:t + .seconds(5)))
+        XCTAssertFalse(r.slowTCPRetry(attempt:1,forced:false,rtt:0.7,at:t + .seconds(7)))
+        XCTAssertTrue(r.slowTCPRetry(attempt:1,forced:false,rtt:0.7,at:t + .seconds(13)))
+        XCTAssertFalse(r.slowTCPRetry(attempt:2,forced:false,rtt:0.7,at:t + .seconds(14)))
+        XCTAssertFalse(r.slowTCPRetry(attempt:1,forced:true,rtt:0.7,at:t + .seconds(30)))
+    }
+
+    func testRapidClimbRequiresCleanDatagramFeedback() {
+        let b = CallVideoBudget()
+        b.configure(connected:true,screen:false)
+        b.beginRelay(rtc:true)
+        XCTAssertEqual(b.probeInterval,.milliseconds(550))
+        for height in [480,480,720,720,720,1080] {
+            b.observeLink(loss:0,rtt:.milliseconds(45))
+            XCTAssertEqual(b.height,height)
+        }
+        XCTAssertEqual(b.probeInterval,.seconds(1))
+        b.resetBaseline()
+        XCTAssertEqual(b.height,1080)
+        b.observeLink(loss:0.15,rtt:.milliseconds(60))
+        XCTAssertEqual(b.height,480)
+        XCTAssertEqual(b.probeInterval,.seconds(1))
+        for _ in 0..<3 { b.observeLink(loss:0,rtt:.milliseconds(40)) }
+        XCTAssertEqual(b.height,480)
+        for _ in 0..<5 { b.observeLink(loss:0,rtt:.milliseconds(40)) }
+        XCTAssertEqual(b.height,1080)
+    }
+
+    func testSlowOrLossyPathAndRouteChangeDoNotSkipRamp() {
+        let b = CallVideoBudget()
+        b.configure(connected:true,screen:false)
+        for (rtc,delay,loss) in [(false,30,0.0),(true,220,0.0),(true,30,0.01)] {
+            b.beginRelay(rtc:rtc)
+            for _ in 0..<3 { b.observeLink(loss:loss,rtt:.milliseconds(delay)) }
+            XCTAssertEqual(b.height,480)
+        }
+        b.beginRelay(rtc:true)
+        for _ in 0..<2 { b.observeLink(loss:0,rtt:.milliseconds(30)) }
+        b.resetBaseline()
+        b.observeLink(loss:0,rtt:.milliseconds(30))
+        XCTAssertEqual(b.height,480)
+    }
+
     func testRelayCongestionAndRecovery() throws {
         let b = CallVideoBudget()
         b.configure(connected:true,screen:false)

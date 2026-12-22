@@ -25,7 +25,13 @@ public final class CallVideoBudget: @unchecked Sendable {
     private var quiet = 0
     private var pressureEvents = 0
     var fullVideoBackup: Bool { lock.withLock { pressureEvents == 0 } }
-    func resetBaseline() { lock.withLock { samples.removeAll(); stable = 0; quiet = 0 } }
+    // Probe faster only while climbing a datagram path. Leave headroom for
+    // the peer's 400 ms echo limiter and back off while congested.
+    var probeInterval: Duration {
+        lock.withLock { viaRTC && link > 0 && pressureEvents == 0 ? .milliseconds(550) : .seconds(1) }
+    }
+    private var clean = 0
+    func resetBaseline() { lock.withLock { samples.removeAll(); stable = 0; clean = 0; quiet = 0 } }
     private var link = 0
     private var local = 0
     private var stable = 0
@@ -46,12 +52,13 @@ public final class CallVideoBudget: @unchecked Sendable {
             viaRTC = rtc
             samples.removeAll()
             link = 2
+            clean = 0
             stable = 0
         }
     }
 
     func resetLink() {
-        lock.withLock { constrained = false; viaRTC = false; samples.removeAll(); link = 0; stable = 0 }
+        lock.withLock { constrained = false; viaRTC = false; samples.removeAll(); link = 0; stable = 0; clean = 0 }
     }
 
     func observeLink(loss: Double, rtt: Duration) {
@@ -80,13 +87,20 @@ public final class CallVideoBudget: @unchecked Sendable {
                     }
                 } else { quiet = 0 }
             }
+            let rapid = viaRTC && loss == 0 && rtt < .milliseconds(150)
+                && pressure < .milliseconds(60) && pressureEvents == 0
+            clean = rapid ? min(3,clean + 1) : 0
             if loss >= 0.08 || pressure >= .milliseconds(500) {
                 link = 2; stable = 0
             } else if loss >= 0.03 || pressure >= .milliseconds(220) {
                 link = max(1,link); stable = 0
             } else if loss < 0.015 && pressure < .milliseconds(160) {
                 stable += 1
-                if stable >= 5 { link = max(0,link - 1); stable = 0 }
+                if stable >= 5 || clean == 3 {
+                    link = max(0,link - 1)
+                    stable = 0
+                    clean = 0
+                }
             } else { stable = 0 }
         }
     }
@@ -94,7 +108,7 @@ public final class CallVideoBudget: @unchecked Sendable {
     func configure(connected: Bool, screen: Bool) {
         lock.withLock {
             if !connected || self.screen != screen { busy = nil; carry = 0; slow = 0 }
-            if !connected { fps = 30; good = 0; local = 0; link = constrained ? 2 : 0; fast = 0; stable = 0 }
+            if !connected { fps = 30; good = 0; local = 0; link = constrained ? 2 : 0; fast = 0; stable = 0; clean = 0 }
             self.connected = connected
             self.screen = screen
         }

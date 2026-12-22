@@ -62,7 +62,8 @@ public final class AurumCallMediaBridge: ObservableObject {
         link = CallLink()
         monitor = Task { [weak self, weak tx] in
             while !Task.isCancelled {
-                try? await Task.sleep(for:.seconds(1))
+                let interval = self?.videoBudget.probeInterval ?? .seconds(1)
+                try? await Task.sleep(for:interval)
                 guard !Task.isCancelled, let self, let tx, self.transport === tx, self.active else { return }
                 if self.link.imageExpired { self.remotePreviewImage = nil }
                 guard self.mediaKeyVersion == "v3" else { continue }
@@ -774,10 +775,15 @@ public final class AurumCallMediaBridge: ObservableObject {
         transport?.onDecryptedFrame?(kind,payload,kid,counter)
     }
 
-    func mediaPathReady() {
+    func mediaPathReady(wasRelay: Bool, isRelay: Bool) {
         guard active, internet != nil else {return}
         link = CallLink()
-        videoBudget.resetLink()
+        qualityLine = ""
+        if wasRelay && isRelay {
+            videoBudget.resetBaseline()
+        } else {
+            videoBudget.beginRelay(rtc:isRelay)
+        }
     }
 
     func relayReplaced() {
