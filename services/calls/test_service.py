@@ -70,6 +70,22 @@ class TestRoom(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await peer.recv(),'commit '+call)
         return a,b,c,call
 
+    async def test_slow_receiver_does_not_block_reverse_media(self):
+        a,b,c,call=await self.make_call()
+        frame=b'\x02'+call.encode()+b'media'
+        started,release=asyncio.Event(),asyncio.Event()
+        async def slow(message):
+            started.set()
+            await release.wait()
+        with patch.object(self.room.sockets['b1'],'send',slow):
+            try:
+                await a.send(frame)
+                await asyncio.wait_for(started.wait(),1)
+                await b.send(frame)
+                self.assertEqual(await asyncio.wait_for(a.recv(),1),frame)
+            finally:
+                release.set()
+
     async def test_rollback(self):
         a,b,c,old=await self.make_call()
         await a.send('move')

@@ -82,9 +82,9 @@ class Room:
 
     async def handle(self, name, data):
         if isinstance(data, bytes):
-            if len(data) <= 37 or data[0] not in (0,1,2):
+            if len(data) <= 37 or data[0] not in (0,1):
                 return
-            group = self.live if data[0] == 2 else self.pending
+            group = self.pending
             if group and name in group[1:] and group[0].encode() == data[1:37]:
                 await self.notify([group[1] if group[2] == name else group[2]],data)
             return
@@ -152,8 +152,23 @@ class Room:
                 if self.ring and name in self.ring[2:]:
                     await self.notify([name],('transfer ' if self.live else 'ring ')+self.ring[0])
             async for message in ws:
-                async with self.lock:
-                    await self.handle(name,message)
+                # One reader per socket. Snapshot live routing under the lock,
+                # but never hold it while a slow receiver drains media.
+                if isinstance(message, bytes) and message[:1] == b'\x02':
+                    async with self.lock:
+                        group = self.live
+                        if (not group or name not in group[1:] or len(message) <= 37
+                                or message[1:37] != group[0].encode()):
+                            continue
+                        target = self.sockets.get(group[1] if group[2] == name else group[2])
+                    if target is not None:
+                        try:
+                            await asyncio.wait_for(target.send(message), 2)
+                        except (ConnectionClosed, TimeoutError):
+                            self.spawn(target.close())
+                else:
+                    async with self.lock:
+                        await self.handle(name,message)
         except (ConnectionClosed,TimeoutError):
             pass
         finally:
@@ -190,7 +205,7 @@ async def main():
     ctx.minimum_version=ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(a.cert,a.key)
     async with serve(Room(config).client,a.bind,a.port,ssl=ctx,compression=None,
-                     max_size=200000,max_queue=12,open_timeout=6,ping_interval=15,origins=[None]) as server:
+                     max_size=200000,max_queue=4,write_limit=16384,open_timeout=6,ping_interval=15,origins=[None]) as server:
         print('listening',server.sockets[0].getsockname()[1],flush=True)
         await server.serve_forever()
 
