@@ -61,6 +61,27 @@ struct RelayChoice {
     }
 }
 
+struct RegionScore {
+    private var mean: Double?
+    private var variation = 0.0
+    private var loss = 0.0
+    var cost: Double { (mean ?? 10) + 2 * variation + loss * 1.5 }
+    mutating func sample(_ seconds: Double?) {
+        loss *= 0.9
+        guard let seconds else { loss += 0.1; return }
+        let old = mean ?? seconds
+        variation = 0.8 * variation + 0.2 * abs(seconds - old)
+        mean = old * 0.8 + seconds * 0.2
+    }
+    static func choose(_ costs: [Double?], current: Int?) -> Int? {
+        let valid = costs.indices.filter { costs[$0] != nil }
+        guard let best = valid.min(by:{ (costs[$0] ?? .infinity) < (costs[$1] ?? .infinity) }),
+              let cost = costs[best] else { return nil }
+        if let current, valid.contains(current), let old = costs[current], old <= cost + 0.055 { return current }
+        return best
+    }
+}
+
 @MainActor final class DatagramPath {
     private let connection:NWConnection
     private let route:Data
@@ -74,6 +95,7 @@ struct RelayChoice {
     private var probes = [UInt8:ContinuousClock.Instant]()
     private var lastReply = ContinuousClock.now
     private var good = 0
+    private(set) var score = RegionScore()
     private(set) var smoothedRTT: Double?
     private var pending = 0
     private var running = false
@@ -101,7 +123,11 @@ struct RelayChoice {
                     self.good = 0
                     if self.usable { self.usable = false; self.changed?() }
                 }
-                self.probes = self.probes.filter { $0.value.duration(to:.now) < .milliseconds(1400) }
+                let expired = self.probes.filter { $0.value.duration(to:.now) >= .milliseconds(1250) }
+                for id in expired.keys {
+                    self.probes.removeValue(forKey:id)
+                    self.score.sample(nil)
+                }
                 self.probe &+= 1
                 self.probes[self.probe] = .now
                 self.write(Data([0,self.probe]))
@@ -145,6 +171,7 @@ struct RelayChoice {
                     start.duration(to:.now) < .milliseconds(1250) {
                 let d = start.duration(to:.now).components
                 let rtt = Double(d.seconds) + Double(d.attoseconds) / 1e18
+                score.sample(rtt)
                 smoothedRTT = (smoothedRTT ?? rtt) * 0.8 + rtt * 0.2
                 lastReply = .now
                 good += 1

@@ -1,0 +1,14 @@
+services:
+  edge:
+    build:
+      context: .
+      dockerfile: edge.Dockerfile
+    image: aurum-edge:0.9.8-98
+    read_only: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - /etc/aurum/edge.json:/run/secrets/edge.json:ro
+    ports:
+      - "49191:49191/udp"

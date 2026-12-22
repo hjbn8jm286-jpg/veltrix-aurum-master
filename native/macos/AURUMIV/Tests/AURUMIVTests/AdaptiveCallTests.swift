@@ -3,6 +3,57 @@ import XCTest
 @testable import AURUMCore
 
 final class AdaptiveCallTests: XCTestCase {
+    func testCongestionDoesNotStarveVoiceOrDiscardEveryBackup() {
+        var budget = BackupBudget()
+        let now = ContinuousClock.now
+        XCTAssertFalse(budget.take(5121,video:true,congested:true,now:now))
+        XCTAssertTrue(budget.take(5120,video:true,congested:true,now:now))
+        XCTAssertTrue(budget.take(1024,video:false,congested:true,now:now))
+        XCTAssertFalse(budget.take(777,video:true,congested:true,now:now + .milliseconds(100)))
+        XCTAssertTrue(budget.take(776,video:true,congested:true,now:now + .milliseconds(100)))
+    }
+
+    func testRegionalFailoverAndHysteresis() {
+        XCTAssertNil(RegionScore.choose([nil,nil],current:0))
+        XCTAssertEqual(RegionScore.choose([0.09,0.13],current:1),1)
+        XCTAssertEqual(RegionScore.choose([0.06,0.13],current:1),0)
+        XCTAssertEqual(RegionScore.choose([nil,0.6],current:0),1)
+        var first = RegionScore(), second = RegionScore()
+        first.sample(0.09)
+        second.sample(0.12)
+        first.sample(nil)
+        XCTAssertEqual(RegionScore.choose([first.cost,second.cost],current:0),1)
+        for _ in 0..<40 { first.sample(0.09) }
+        XCTAssertLessThan(first.cost,second.cost)
+        first.sample(0.6)
+        XCTAssertGreaterThan(first.cost,second.cost)
+    }
+
+    func testRelayCongestionAndRecovery() throws {
+        let b = CallVideoBudget()
+        b.configure(connected:true,screen:false)
+        b.beginRelay(rtc:true)
+        for _ in 0..<6 { b.observeLink(loss:0.12,rtt:.milliseconds(210)) }
+        XCTAssertFalse(b.fullVideoBackup)
+        let low = try XCTUnwrap(b.reserve(screen:false,elapsed:1))
+        XCTAssertEqual(low.bitRateLimit,320_000)
+        b.finish(low,success:true,elapsed:.milliseconds(8))
+        for _ in 0..<16 { b.observeLink(loss:0,rtt:.milliseconds(95)) }
+        XCTAssertTrue(b.fullVideoBackup)
+        let high = try XCTUnwrap(b.reserve(screen:false,elapsed:1))
+        XCTAssertEqual(high.height,1080)
+        XCTAssertEqual(high.bitRateLimit,1_600_000)
+    }
+
+    func testLegacyAndRegionalGrant() throws {
+        let base = #"{"id":"a","user":"u","password":"p","host":"home.test","offer":true"#
+        let legacy = try JSONDecoder().decode(IceGrant.self,from:Data((base+"}").utf8))
+        XCTAssertNil(legacy.edges)
+        let extra = #","edges":[{"host":"region.test","ticket":"t"}]}"#
+        let updated = try JSONDecoder().decode(IceGrant.self,from:Data((base+extra).utf8))
+        XCTAssertEqual(updated.edges?.first?.host,"region.test")
+    }
+
     func testIceGenerationCompatibility() throws {
         let old = Data(#"{"kind":"answer","value":"test"}"#.utf8)
         let message = try JSONDecoder().decode(IceMessage.self,from:old)

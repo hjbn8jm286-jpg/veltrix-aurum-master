@@ -19,7 +19,13 @@ public final class CallVideoBudget: @unchecked Sendable {
     private var good = 0
     private var constrained = false
     private var viaRTC = false
-    private var floorRTT: Duration?
+    private var samples = [Duration]()
+    // AIMD encoder ceiling. Quantize updates to limit VideoToolbox resets.
+    private var ceiling = 1_600_000
+    private var quiet = 0
+    private var pressureEvents = 0
+    var fullVideoBackup: Bool { lock.withLock { pressureEvents == 0 } }
+    func resetBaseline() { lock.withLock { samples.removeAll(); stable = 0; quiet = 0 } }
     private var link = 0
     private var local = 0
     private var stable = 0
@@ -33,16 +39,19 @@ public final class CallVideoBudget: @unchecked Sendable {
     // Leave room for the ICE offer and candidates while WSS also carries media.
     func beginRelay(rtc:Bool = false) {
         lock.withLock {
+            ceiling = 1_600_000
+            quiet = 0
+            pressureEvents = 0
             constrained = true
             viaRTC = rtc
-            floorRTT = nil
+            samples.removeAll()
             link = 2
             stable = 0
         }
     }
 
     func resetLink() {
-        lock.withLock { constrained = false; viaRTC = false; floorRTT = nil; link = 0; stable = 0 }
+        lock.withLock { constrained = false; viaRTC = false; samples.removeAll(); link = 0; stable = 0 }
     }
 
     func observeLink(loss: Double, rtt: Duration) {
@@ -52,9 +61,24 @@ public final class CallVideoBudget: @unchecked Sendable {
             // Only give RTC this headroom. Reliable WSS can hide packet loss.
             var pressure = rtt
             if viaRTC && rtt < .milliseconds(1250) {
-                let baseline = min(floorRTT ?? rtt,rtt)
-                floorRTT = baseline
-                pressure = rtt - baseline
+                // Forget a previous route's minimum after twelve feedback intervals.
+                samples.append(rtt)
+                if samples.count > 12 { samples.removeFirst() }
+                pressure = rtt - (samples.min() ?? rtt)
+            }
+            if constrained {
+                if pressure >= .milliseconds(220) || loss >= 0.03 {
+                    quiet = 0
+                    pressureEvents = 3
+                    ceiling = max(320_000,ceiling * 7 / 10)
+                } else if loss < 0.015 && pressure < .milliseconds(160) {
+                    pressureEvents = max(0,pressureEvents - 1)
+                    quiet += 1
+                    if quiet >= 2 {
+                        ceiling = min(1_600_000,ceiling + 160_000)
+                        quiet = 0
+                    }
+                } else { quiet = 0 }
             }
             if loss >= 0.08 || pressure >= .milliseconds(500) {
                 link = 2; stable = 0
@@ -88,7 +112,7 @@ public final class CallVideoBudget: @unchecked Sendable {
             // Preserve fractional time when a 30 Hz camera feeds the 24 fps tier.
             carry = elapsed <= period * 2 && rate == 24 ? max(0,elapsed + carry - period) : 0
             let slot = Slot(fps: min(fps,[30,24,15][link]), height: target,
-                            bitRateLimit: constrained ? [1_600_000,900_000,420_000][max(link,local)] : nil)
+                            bitRateLimit: constrained ? min(ceiling / 160_000 * 160_000,[1_600_000,900_000,420_000][max(link,local)]) : nil)
             busy = slot.id
             return slot
         }

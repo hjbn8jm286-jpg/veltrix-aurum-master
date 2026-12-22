@@ -1,5 +1,6 @@
 """Single private pair, independently provisioned devices. No plaintext media."""
 import argparse
+import re
 import base64
 import hmac
 import asyncio
@@ -23,8 +24,11 @@ class DatagramRelay(asyncio.DatagramProtocol):
     def connection_made(self, transport):
         self.transport = transport
 
-    def issue(self):
-        route, key = secrets.token_bytes(8), secrets.token_bytes(32)
+    def issue(self, raw=None):
+        raw = secrets.token_bytes(40) if raw is None else raw
+        if len(raw) != 40 or raw[:8] in self.routes:
+            raise ValueError('Invalid route')
+        route, key = raw[:8], raw[8:]
         self.routes[route] = dict(key=key, addr=None, high=-1, seen=set(),
                                   credit=64000, updated=time.monotonic(), active=0, tx=0)
         return base64.b64encode(route + key).decode()
@@ -94,6 +98,48 @@ class Room:
         self.rtc = set()
         self.udp = DatagramRelay()
         self.tasks = set()
+        self.nodes = {}
+        self.edges = {}
+        used = {d['token'] for d in self.users.values()}
+        for host, token in config.get('edges',{}).items():
+            if (not re.fullmatch(r'[A-Za-z0-9.-]{1,253}',host) or token in used
+                    or not re.fullmatch(r'[A-Za-z0-9_-]{43,100}',token) or len(self.nodes) >= 3):
+                raise ValueError('Invalid edge configuration')
+            self.nodes[host] = token
+            used.add(token)
+
+    async def edge_session(self, host, ws):
+        if host in self.edges:
+            return
+        changed = asyncio.Event()
+        state = dict(tickets=[],changed=changed)
+        self.edges[host] = state
+        try:
+            while True:
+                changed.clear()
+                await asyncio.wait_for(ws.send(json.dumps(state['tickets'])),2)
+                try:
+                    await asyncio.wait_for(changed.wait(),3)
+                except TimeoutError:
+                    pass
+        finally:
+            self.edges.pop(host,None)
+
+    def reset_routes(self):
+        self.udp.routes.clear()
+        for state in self.edges.values():
+            state['tickets'] = []
+            state['changed'].set()
+
+    def allocate_edges(self):
+        grants = [[],[]]
+        for host,state in self.edges.items():
+            tickets = [base64.b64encode(secrets.token_bytes(40)).decode() for _ in range(2)]
+            state['tickets'] = tickets
+            state['changed'].set()
+            for index,ticket in enumerate(tickets):
+                grants[index].append(dict(host=host,ticket=ticket))
+        return grants
 
     def spawn(self, task):
         t = asyncio.create_task(task)
@@ -145,7 +191,7 @@ class Room:
 
     async def hangup(self, name):
         if self.live and name in self.live[1:]:
-            self.udp.routes.clear()
+            self.reset_routes()
             old,self.live = self.live,None
             await self.abort()
             await self.notify(old[1:], 'end '+old[0])
@@ -170,11 +216,14 @@ class Room:
                 return
             self.rtc.add(name)
             if len(self.rtc) == 2:
+                grants = self.allocate_edges()
                 for index,peer in enumerate(self.live[1:]):
                     # coturn REST credentials are unique per endpoint and expire.
                     user = str(int(time.time()) + 14400) + ":" + secrets.token_hex(12)
                     password = base64.b64encode(hmac.digest(self.turn['secret'].encode(),user.encode(),'sha1')).decode()
                     ice = dict(id=arg,offer=index==0,host=self.turn['host'],user=user,password=password)
+                    if grants[index]:
+                        ice["edges"] = grants[index]
                     if self.udp.transport is not None:
                         ice['datagram'] = self.udp.issue()
                     await self.notify([peer],'ice '+json.dumps(ice,separators=(',',':')))
@@ -214,7 +263,7 @@ class Room:
             self.confirmed.add(name)
             if len(self.confirmed)==2:
                 old,self.live,self.pending=self.live,self.pending,None
-                self.udp.routes.clear()
+                self.reset_routes()
                 self.rtc.clear()
                 await self.notify(self.live[1:],'commit '+arg)
                 if old:
@@ -229,6 +278,12 @@ class Room:
         try:
             login=await asyncio.wait_for(ws.recv(),5)
             if not isinstance(login,str) or len(login)>150 or not login.isascii():
+                return
+            if login.startswith('edge '):
+                for host, token in self.nodes.items():
+                    if secrets.compare_digest(token,login[5:]):
+                        await self.edge_session(host,ws)
+                        break
                 return
             name=next((n for n,d in self.users.items() if secrets.compare_digest(d['token'],login)),None)
             if not name:
@@ -268,12 +323,50 @@ class Room:
                         await self.hangup(name)
 
 
+async def edge_control(ws, token, relay):
+    previous = None
+    try:
+        await ws.send('edge '+token)
+        while True:
+            tickets = json.loads(await asyncio.wait_for(ws.recv(),9))
+            if not isinstance(tickets,list) or len(tickets) not in (0,2):
+                raise ValueError('Invalid edge lease')
+            if previous != tickets:
+                relay.routes.clear()
+                for ticket in tickets:
+                    relay.issue(base64.b64decode(ticket,validate=True))
+                previous = tickets
+    finally:
+        relay.routes.clear()
+
+
+async def run_edge(config, bind):
+    from websockets.asyncio.client import connect
+    url = config['control']
+    if not url.startswith('wss://'):
+        raise ValueError('TLS required')
+    transport, relay = await asyncio.get_running_loop().create_datagram_endpoint(
+        DatagramRelay,local_addr=(bind,49191))
+    try:
+        while True:
+            try:
+                async with connect(url,proxy=None,compression=None,max_size=1024,
+                                   open_timeout=6,close_timeout=2) as ws:
+                    await edge_control(ws,config['token'],relay)
+            except (ConnectionClosed,OSError,TimeoutError,ValueError):
+                pass
+            await asyncio.sleep(3)
+    finally:
+        transport.close()
+
+
 async def main():
     p=argparse.ArgumentParser()
     p.add_argument('config',type=Path)
     p.add_argument('--init',action='store_true')
     p.add_argument('--bind',default='127.0.0.1')
     p.add_argument('--port',type=int,default=9443)
+    p.add_argument('--edge',action='store_true')
     p.add_argument('--udp',action='store_true')
     p.add_argument('--cert')
     p.add_argument('--key')
@@ -284,6 +377,8 @@ async def main():
                     for name in ['a_mac','a_tablet','b_mac','b_tablet']}},f,indent=2)
         return
     config=json.loads(a.config.read_text())
+    if a.edge:
+        return await run_edge(config,a.bind)
     entries = list(config['devices'].values())
     tokens = [d['token'] for d in entries]
     if ({d['side'] for d in entries} != {'a','b'} or len(tokens) != len(set(tokens)) or

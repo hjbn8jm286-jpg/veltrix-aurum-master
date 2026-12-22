@@ -9,6 +9,8 @@ struct IceGrant: Decodable {
     let password: String
     let offer: Bool
     let datagram: String?
+    struct Edge: Decodable { let host, ticket: String }
+    let edges: [Edge]?
 }
 
 struct IceMessage: Codable {

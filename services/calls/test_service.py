@@ -1,3 +1,4 @@
+import base64
 import asyncio
 import json
 import time
@@ -87,6 +88,58 @@ class TestRoom(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.kwargs['headers']['apns-push-type'],'voip')
             self.assertEqual(request.kwargs['headers']['apns-expiration'],'0')
             self.assertEqual(set(request.kwargs['json']),{'aps','call','expires'})
+
+    async def test_regional_leases(self):
+        from server import DatagramRelay, edge_control
+        self.room.turn = dict(host='rtc.test',secret=secrets.token_hex(32))
+        nodes = {host:secrets.token_urlsafe(32) for host in ('east.test','west.test')}
+        self.room.nodes = nodes
+        relays = []
+        tasks = []
+        for token in nodes.values():
+            ws = await self.enterAsyncContext(connect(self.url,ssl=self.client,proxy=None))
+            relay = DatagramRelay()
+            relays.append(relay)
+            tasks.append(asyncio.create_task(edge_control(ws,token,relay)))
+        async def wait_for(predicate):
+            for _ in range(100):
+                if predicate():
+                    return
+                await asyncio.sleep(.02)
+            self.fail('Edge state did not converge')
+        try:
+            await wait_for(lambda:len(self.room.edges)==2)
+            a,b,_,call = await self.make_call()
+            for peer in (a,b):
+                await peer.send('rtc '+call)
+            offers = [json.loads((await asyncio.wait_for(peer.recv(),3))[4:]) for peer in (a,b)]
+            await wait_for(lambda:all(len(r.routes)==2 for r in relays))
+            tags=set()
+            for offer in offers:
+                self.assertEqual({e['host'] for e in offer['edges']},set(nodes))
+                for edge in offer['edges']:
+                    raw=base64.b64decode(edge['ticket'])
+                    relay=relays[list(nodes).index(edge['host'])]
+                    self.assertEqual(relay.routes[raw[:8]]['key'],raw[8:])
+                    tags.add(raw[:8])
+            self.assertEqual(len(tags),4)
+            tasks[0].cancel()
+            await asyncio.gather(tasks[0],return_exceptions=True)
+            self.assertFalse(relays[0].routes)
+            self.assertEqual(len(relays[1].routes),2)
+            await a.send('end')
+            await wait_for(lambda:not relays[1].routes)
+        finally:
+            for task in tasks: task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+
+    async def test_invalid_edge(self):
+        self.room.nodes = {'edge.test':secrets.token_urlsafe(32)}
+        ws = await self.enterAsyncContext(connect(self.url,ssl=self.client,proxy=None))
+        await ws.send('edge invalid')
+        with self.assertRaises(ConnectionClosed):
+            await ws.recv()
+        self.assertFalse(self.room.edges)
 
     async def test_auth(self):
         with self.assertRaises(ConnectionClosed):

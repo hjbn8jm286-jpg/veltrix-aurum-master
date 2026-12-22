@@ -7,11 +7,13 @@ import SwiftUI
 struct BackupBudget {
     private var credit = 16_384.0
     private var last = ContinuousClock.now
-    mutating func take(_ bytes:Int, video:Bool, now:ContinuousClock.Instant = .now) -> Bool {
+    mutating func take(_ bytes:Int, video:Bool, congested:Bool = false, now:ContinuousClock.Instant = .now) -> Bool {
         let d = last.duration(to:now).components
         last = now
         let elapsed = max(0,Double(d.seconds) + Double(d.attoseconds) / 1e18)
-        credit = min(16_384,credit + elapsed * 48_000)
+        // Keep a small parallel path alive through a stall without duplicating full-rate video.
+        let rate = congested ? 18_000.0 : 48_000.0
+        credit = min(congested ? 6144 : 16_384,credit + elapsed * rate)
         guard bytes > 0, Double(bytes) + (video ? 1024 : 0) <= credit else {return false}
         credit -= Double(bytes)
         return true
@@ -56,13 +58,18 @@ struct RecentRecords {
     private(set) var backupCount = 0
     var relayOnly = false
     var preferDatagrams = false
+    private var regions = [DatagramPath]()
     private var udp: DatagramPath?
     private var rtcLabel = "WSS"
     private(set) var udpVideo = 0
     private func refreshPath() {
+        let previous = regions.firstIndex { $0 === udp }
+        let best = RegionScore.choose(regions.map { $0.usable ? $0.score.cost : nil },current:previous)
+        udp = best.map { regions[$0] }
+        if best != previous && mediaPath == "UDP-Relay" { media?.videoBudget.resetBaseline() }
         let useUDP = RelayChoice.useDatagrams(usable:udp?.usable == true,preferred:preferDatagrams,
             current:mediaPath == "UDP-Relay",rtcActive:rtcLabel != "WSS",
-            udp:udp?.smoothedRTT,rtc:rtc?.smoothedRTT)
+            udp:udp?.score.cost,rtc:rtc?.smoothedRTT)
         let next = useUDP ? "UDP-Relay" : rtcLabel
         guard next != mediaPath else { return }
         // Switching between two proven relays should not restart the resolution ladder.
@@ -77,8 +84,12 @@ struct RecentRecords {
     private func stopRTC() {
         let old = rtc
         rtc = nil
-        udp?.changed = nil
-        udp?.stop()
+        for node in regions {
+            node.changed = nil
+            node.received = nil
+            node.stop()
+        }
+        regions.removeAll()
         udp = nil
         udpVideo = 0
         rtcLabel = "WSS"
@@ -102,12 +113,17 @@ struct RecentRecords {
             self.rtcLabel = value
             self.refreshPath()
         }
-        if (!relayOnly || preferDatagrams),let ticket = grant.datagram,
-           let network = DatagramPath(host:grant.host,ticket:ticket) {
-            udp = network
+        var candidates = [(String,String)]()
+        if let ticket = grant.datagram { candidates.append((grant.host,ticket)) }
+        for edge in (grant.edges ?? []).prefix(3) {
+            candidates.append((edge.host,edge.ticket))
+        }
+        for (host,ticket) in candidates where !relayOnly || preferDatagrams {
+            guard let network = DatagramPath(host:host,ticket:ticket) else {continue}
+            regions.append(network)
             network.changed = { [weak self] in self?.refreshPath() }
             network.received = { [weak self,weak network] body in
-                guard let self,let network,network === self.udp,!self.recent.contains(body),
+                guard let self,let network,self.regions.contains(where:{ $0 === network }),!self.recent.contains(body),
                       let frame = try? self.cipher?.open(packet:body) else {return}
                 self.recent.remember(body)
                 if frame.kind == .videoH264 {self.udpVideo += 1}
@@ -336,16 +352,17 @@ struct RecentRecords {
         let sealed = try cipher.seal(payload:voice ?? data,kind:kind)
         let video = kind == .videoH264
         let canProtect = video || data.count == 640
+        let congested = media?.videoBudget.fullVideoBackup == false
         if mediaPath == "UDP-Relay", udp?.send(sealed) == true {
             if let path = rtc, path.protectMedia, canProtect,
-               backup.take(sealed.count,video:video),
+               backup.take(sealed.count,video:video,congested:congested),
                case .transmitted = path.send(sealed,video:video) { backupCount += 1 }
             return sealed
         }
         switch rtc?.send(sealed,video:kind == .videoH264) {
         case .transmitted:
             if let path = rtc, path.protectMedia, backupWrite == nil,
-               canProtect, backup.take(sealed.count,video:video) {
+               canProtect, backup.take(sealed.count,video:video,congested:congested) {
                 if udp?.send(sealed) == true {
                     backupCount += 1
                     return sealed
