@@ -17,7 +17,9 @@ public final class AurumScreenCapture: ObservableObject {
     @Published public var previewImage: CGImage?
     @Published public var displayName: String = ""
 
-    private var stream: SCStream?
+    private var request = UUID()
+    private var starting = false
+    fileprivate var stream: SCStream?
     private let encoder = AurumH264Encoder()
     private let sampleQueue = DispatchQueue(label: "com.veltrix.aurum.screen.capture", qos: .userInitiated)
     private var lastSendAt: CFAbsoluteTime = 0
@@ -27,12 +29,17 @@ public final class AurumScreenCapture: ObservableObject {
     public init() {}
 
     public func start() async {
-        if active {
+        if active || starting {
             statusLine = "屏幕共享已在进行"
             return
         }
+        let id = UUID()
+        request = id
+        starting = true
+        defer { if id == request { starting = false } }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard id == request else { return }
             guard let display = content.displays.first else {
                 statusLine = "屏幕共享失败 · 无可用显示器"
                 active = false
@@ -41,7 +48,7 @@ public final class AurumScreenCapture: ObservableObject {
             displayName = "Display \(display.displayID) · \(display.width)×\(display.height)"
             let filter = SCContentFilter(display: display, excludingWindows: [])
             let config = SCStreamConfiguration()
-            let maxW = 1280
+            let maxW = 1920
             let scale = min(1.0, Double(maxW) / Double(max(display.width, 1)))
             config.width = max(640, Int(Double(display.width) * scale))
             config.height = max(360, Int(Double(display.height) * scale))
@@ -56,6 +63,7 @@ public final class AurumScreenCapture: ObservableObject {
             let stream = SCStream(filter: filter, configuration: config, delegate: proxy)
             try stream.addStreamOutput(proxy, type: .screen, sampleHandlerQueue: sampleQueue)
             try await stream.startCapture()
+            guard id == request else { try? await stream.stopCapture(); return }
             self.stream = stream
             active = true
             framesCaptured = 0
@@ -64,6 +72,7 @@ public final class AurumScreenCapture: ObservableObject {
             AurumCallMediaBridge.shared.setScreenShareActive(true)
             statusLine = "屏幕共享中 · \(displayName) · SFrame H.264"
         } catch {
+            guard id == request else { return }
             active = false
             stream = nil
             outputProxy = nil
@@ -73,17 +82,17 @@ public final class AurumScreenCapture: ObservableObject {
     }
 
     public func stop() async {
+        request = UUID()
+        starting = false
         let s = stream
         stream = nil
         outputProxy = nil
-        if let s {
-            try? await s.stopCapture()
-        }
         encoder.reset()
         active = false
         previewImage = nil
         AurumCallMediaBridge.shared.setScreenShareActive(false)
         statusLine = "屏幕共享已停止"
+        if let s { try? await s.stopCapture() }
     }
 
     fileprivate func handleSample(_ sampleBuffer: CMSampleBuffer) {
@@ -99,7 +108,7 @@ public final class AurumScreenCapture: ObservableObject {
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let budget = AurumCallMediaBridge.shared.videoBudget
         guard let slot = budget.reserve(screen: true, elapsed: now - lastSendAt) else { return }
-        guard let packet = encoder.encode(pixels, time: pts, framesPerSecond: slot.fps) else {
+        guard let scaled = slot.scale(pixels), let packet = encoder.encode(scaled, time: pts, framesPerSecond: slot.fps) else {
             budget.finish(slot, success: false)
             statusLine = "屏幕共享编码失败 · \(displayName)"
             return
@@ -167,15 +176,16 @@ private final class StreamOutputProxy: NSObject, SCStreamOutput, SCStreamDelegat
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen else { return }
         Task { @MainActor [weak owner] in
+            guard owner?.stream === stream else { return }
             owner?.handleSample(sampleBuffer)
         }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor [weak owner] in
-            owner?.active = false
+            guard owner?.stream === stream else { return }
+            await owner?.stop()
             owner?.statusLine = "屏幕共享中断：\(error.localizedDescription)"
-            AurumCallMediaBridge.shared.setScreenShareActive(false)
         }
     }
 }

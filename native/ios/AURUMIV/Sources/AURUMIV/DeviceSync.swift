@@ -24,6 +24,10 @@ final class DeviceSync: ObservableObject {
     @Published private(set) var applied = 0
     @Published private(set) var receivedBlocks = 0
     var port: NWEndpoint.Port? { listener?.port }
+    var peerAddress: String? {
+        guard case let .hostPort(host,_) = link?.currentPath?.remoteEndpoint else { return nil }
+        return String(describing:host).components(separatedBy:"%").first
+    }
     private var listener: NWListener?
     private var link: NWConnection?
     private var worker: Task<Void,Never>?
@@ -33,6 +37,13 @@ final class DeviceSync: ObservableObject {
     private var key = ""
     private var deferred = false
     private var endpoint: NWEndpoint?
+    static func directEndpoint(_ address:String) -> NWEndpoint? {
+        let parts = address.trimmingCharacters(in:.whitespacesAndNewlines).split(separator:":",omittingEmptySubsequences:false)
+        guard parts.count == 2, let ip = IPv4Address(String(parts[0])),
+              let port = UInt16(parts[1]),port != 0, let target = NWEndpoint.Port(rawValue:port) else { return nil }
+        return .hostPort(host:.ipv4(ip),port:target)
+    }
+
     private(set) weak var relay: AurumZeroPythonRelay?
 
     init(_ relay:AurumZeroPythonRelay) { self.relay = relay }
@@ -109,7 +120,7 @@ final class DeviceSync: ObservableObject {
         } catch { stop("无法启动设备同步") }
     }
 
-    func join(_ raw:String, loopback:NWEndpoint.Port? = nil) {
+    func join(_ raw:String, loopback:NWEndpoint.Port? = nil, direct:NWEndpoint? = nil) {
         stop()
         let parts = raw.trimmingCharacters(in:.whitespacesAndNewlines).components(separatedBy:"|")
         guard parts.count == 3, parts[0] == "AURUM92", parts[1].hasPrefix("Aurum-"),
@@ -118,7 +129,7 @@ final class DeviceSync: ObservableObject {
             return
         }
         key = parts[2]
-        endpoint = loopback.map { .hostPort(host:"127.0.0.1",port:$0) } ??
+        endpoint = direct ?? loopback.map { .hostPort(host:"127.0.0.1",port:$0) } ??
             .service(name:parts[1],type:Self.service,domain:"local.",interface:nil)
         active = true
         applied = 0
@@ -291,6 +302,7 @@ final class DeviceSync: ObservableObject {
 struct DeviceSyncPanel:View {
     @ObservedObject var sync:DeviceSync
     @State private var code = ""
+    @State private var address = ""
     @State private var show = false
     @State private var confirm = false
     var body:some View {
@@ -311,6 +323,10 @@ struct DeviceSyncPanel:View {
                                 .frame(maxWidth:220).frame(maxWidth:.infinity)
                         }
                         Text(sync.invitation).font(.caption.monospaced()).textSelection(.enabled).privacySensitive()
+                        if let host = AurumCallMediaBridge.primaryLANAddress(), let port = sync.port {
+                            Text("备用直连地址 \(host):\(port.rawValue)").font(.caption.monospaced())
+                                .textSelection(.enabled).privacySensitive()
+                        }
                         Text("请勿发给聊天对象。停止后此码失效。").font(.caption).foregroundStyle(.orange)
                     }
                 }
@@ -320,19 +336,23 @@ struct DeviceSyncPanel:View {
                 Button("生成私密同步码") { sync.host(); show = true }
                 HStack {
                     SecureField("在此粘贴另一台设备的同步码",text:$code).textFieldStyle(.roundedBorder)
-                    Button("加入同步") { confirm = true }.disabled(code.isEmpty)
+                    Button("加入同步") { confirm = true }.disabled(code.isEmpty || (!address.isEmpty && DeviceSync.directEndpoint(address) == nil))
+                }
+                TextField("自动发现失败时填写备用直连地址（可选）",text:$address).textFieldStyle(.roundedBorder)
+                if !address.isEmpty && DeviceSync.directEndpoint(address) == nil {
+                    Text("请填写另一台设备显示的 IPv4 地址和端口。").font(.caption).foregroundStyle(.orange)
                 }
                 Text(sync.status).font(.caption).foregroundStyle(.secondary)
             }
         }
         .alert("合并两台设备的私人资料？",isPresented:$confirm) {
             Button("取消",role:.cancel) { code = "" }
-            Button("确认都是我的设备") { sync.join(code); code = "" }
+            Button("确认都是我的设备") { sync.join(code,direct:DeviceSync.directEndpoint(address)); code = ""; address = "" }
         } message: {
             Text("已合并的记录会留在两台设备上。仅接受从自己设备上直接取得的同步码。")
         }
         .onChange(of:sync.lastSync != nil) { synced in if synced { show = false } }
-        .onDisappear { code = ""; show = false }
+        .onDisappear { code = ""; address = ""; show = false }
     }
 }
 

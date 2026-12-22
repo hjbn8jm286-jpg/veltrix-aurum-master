@@ -21,7 +21,9 @@ public final class AurumCallSignalChannel: @unchecked Sendable {
         public let relationshipId: String
         public let sframe: String
         public let verified: Bool
+        /// Per-call X25519 public key. Absent means the peer stays on the v1 safety-number key.
         public let ephemeralPublicB64: String?
+        public let directionalKeys: Bool
 
         public init(
             host: String,
@@ -29,7 +31,8 @@ public final class AurumCallSignalChannel: @unchecked Sendable {
             relationshipId: String,
             sframe: String = "RFC-9605-0x0005",
             verified: Bool = false,
-            ephemeralPublicB64: String? = nil
+            ephemeralPublicB64: String? = nil,
+            directionalKeys: Bool = false
         ) {
             self.host = host
             self.mediaPort = mediaPort
@@ -37,6 +40,7 @@ public final class AurumCallSignalChannel: @unchecked Sendable {
             self.sframe = sframe
             self.verified = verified
             self.ephemeralPublicB64 = ephemeralPublicB64
+            self.directionalKeys = directionalKeys
         }
     }
 
@@ -54,8 +58,27 @@ public final class AurumCallSignalChannel: @unchecked Sendable {
     private var sealKey: SymmetricKey?
     public private(set) var discoveryPort: UInt16 = 0
     public private(set) var active: Bool = false
+    /// True when LAN UDP bind failed but in-process hub remains (same-host multi-device / XCT).
+    public private(set) var localHubOnly: Bool = false
+    /// Source address of the latest inbound ACS1 datagram (hotspot return path).
+    public var lastInboundHost: String {
+        inboundLock.lock()
+        defer { inboundLock.unlock() }
+        return inboundHost
+    }
+    private let inboundLock = NSLock()
+    private var inboundHost: String = ""
     public var onOffer: ((Offer) -> Void)?
     public var onControl: ((ControlMessage) -> Void)?
+
+    /// Same-process multi-device fanout so CONTINUUM works when two bridges share one Mac
+    /// (UDP SO_REUSE is not reliable across NWListener instances).
+    private static let hubLock = NSLock()
+    private static var hub: [ObjectIdentifier: WeakChannel] = [:]
+
+    private struct WeakChannel {
+        weak var channel: AurumCallSignalChannel?
+    }
 
     public init() {}
 
@@ -67,65 +90,119 @@ public final class AurumCallSignalChannel: @unchecked Sendable {
         await stop()
         self.relationshipId = relationshipId
         self.sealKey = Self.deriveSignalKey(relationshipId: relationshipId, safetyNumber: safetyNumber)
+        Self.registerHub(self)
 
         let params = NWParameters.udp
         params.allowLocalEndpointReuse = true
         let nwPort = NWEndpoint.Port(rawValue: discoveryPort) ?? .any
-        let listener = try NWListener(using: params, on: nwPort)
-        self.listener = listener
+        do {
+            let listener = try NWListener(using: params, on: nwPort)
+            self.listener = listener
 
-        let port: UInt16 = try await withCheckedThrowingContinuation { cont in
-            final class Once: @unchecked Sendable {
-                private let lock = NSLock()
-                private var done = false
-                func fire(_ body: () -> Void) {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    if !done { done = true; body() }
+            let port: UInt16 = try await withCheckedThrowingContinuation { cont in
+                final class Once: @unchecked Sendable {
+                    private let lock = NSLock()
+                    private var done = false
+                    func fire(_ body: () -> Void) {
+                        lock.lock()
+                        defer { lock.unlock() }
+                        if !done { done = true; body() }
+                    }
                 }
-            }
-            let once = Once()
-            listener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    let actual = listener.port?.rawValue ?? discoveryPort
-                    once.fire { cont.resume(returning: actual) }
-                case .failed(let err):
-                    once.fire { cont.resume(throwing: err) }
-                default:
-                    break
+                let once = Once()
+                listener.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        let actual = listener.port?.rawValue ?? discoveryPort
+                        once.fire { cont.resume(returning: actual) }
+                    case .failed(let err):
+                        once.fire { cont.resume(throwing: err) }
+                    default:
+                        break
+                    }
                 }
+                listener.newConnectionHandler = { [weak self] conn in
+                    self?.accept(conn)
+                }
+                listener.start(queue: self.queue)
             }
-            listener.newConnectionHandler = { [weak self] conn in
-                self?.accept(conn)
-            }
-            listener.start(queue: self.queue)
+            self.discoveryPort = port
+            self.localHubOnly = false
+            self.active = true
+        } catch {
+            // Highest-function fallback: keep ACS1 crypto + CONTINUUM control via in-process hub.
+            self.discoveryPort = discoveryPort
+            self.localHubOnly = true
+            self.active = true
         }
-        self.discoveryPort = port
-        self.active = true
     }
 
     public func stop() async {
+        Self.unregisterHub(self)
         listener?.cancel()
         listener = nil
         active = false
+        localHubOnly = false
         discoveryPort = 0
         sealKey = nil
         relationshipId = ""
+        inboundLock.withLock { inboundHost = "" }
     }
 
     /// Broadcast a sealed offer on the LAN discovery port (and optional unicast peer).
     public func announce(_ offer: Offer, unicastPeerHost: String? = nil) {
         guard active, let key = sealKey, let packet = try? Self.seal(offer: offer, key: key) else { return }
-        broadcast(packet, unicastPeerHost: unicastPeerHost)
+        Self.fanoutLocal(from: self, packet: packet)
+        if !localHubOnly {
+            broadcast(packet, unicastPeerHost: unicastPeerHost)
+        }
     }
 
     public func announceControl(_ message: ControlMessage, unicastPeerHost: String? = nil) {
         guard active, let key = sealKey, let packet = try? Self.seal(message: message, key: key) else { return }
-        broadcast(packet, unicastPeerHost: unicastPeerHost)
+        Self.fanoutLocal(from: self, packet: packet)
+        if !localHubOnly {
+            broadcast(packet, unicastPeerHost: unicastPeerHost)
+        }
+    }
+
+    private static func registerHub(_ channel: AurumCallSignalChannel) {
+        hubLock.lock()
+        defer { hubLock.unlock() }
+        hub[ObjectIdentifier(channel)] = WeakChannel(channel: channel)
+    }
+
+    private static func unregisterHub(_ channel: AurumCallSignalChannel) {
+        hubLock.lock()
+        defer { hubLock.unlock() }
+        hub.removeValue(forKey: ObjectIdentifier(channel))
+    }
+
+    private static func fanoutLocal(from sender: AurumCallSignalChannel, packet: Data) {
+        hubLock.lock()
+        let peers = hub.values.compactMap(\.channel).filter { $0 !== sender && $0.active }
+        hubLock.unlock()
+        for peer in peers {
+            peer.ingestSealedPacket(packet)
+        }
+    }
+
+    fileprivate func ingestSealedPacket(_ packet: Data) {
+        guard let key = sealKey else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            if let offer = try? Self.open(packet: packet, key: key, expectedRelationshipId: self.relationshipId) {
+                self.onOffer?(offer)
+                return
+            }
+            if let msg = try? Self.openControl(packet: packet, key: key, expectedRelationshipId: self.relationshipId) {
+                self.onControl?(msg)
+            }
+        }
     }
 
     private func broadcast(_ packet: Data, unicastPeerHost: String?) {
+        if ProcessInfo.processInfo.environment["AURUM_CONTINUUM_LOOPBACK"] == "1" { return }
         let targets: [(String, UInt16)] = {
             var list: [(String, UInt16)] = [("255.255.255.255", discoveryPort > 0 ? discoveryPort : Self.defaultDiscoveryPort)]
             if let host = unicastPeerHost, !host.isEmpty {
@@ -175,6 +252,7 @@ public final class AurumCallSignalChannel: @unchecked Sendable {
                 "channel": "dedicated-udp",
             ]
             if let eph = offer.ephemeralPublicB64 { offerObj["eph"] = eph }
+            if offer.directionalKeys { offerObj["directional"] = true }
             obj = offerObj
         case .continuumHandoff(let h):
             obj = h.asJSON()
@@ -234,7 +312,8 @@ public final class AurumCallSignalChannel: @unchecked Sendable {
                 relationshipId: rel,
                 sframe: (obj["sframe"] as? String) ?? "RFC-9605-0x0005",
                 verified: (obj["verified"] as? Bool) ?? false,
-                ephemeralPublicB64: obj["eph"] as? String
+                ephemeralPublicB64: obj["eph"] as? String,
+                directionalKeys: obj["directional"] as? Bool ?? false
             ))
         }
     }
@@ -253,21 +332,46 @@ public final class AurumCallSignalChannel: @unchecked Sendable {
     private func receiveLoop(on conn: NWConnection) {
         conn.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
-            if let data, !data.isEmpty, let key = self.sealKey {
-                if let msg = try? Self.openControl(
-                    packet: data,
-                    key: key,
-                    expectedRelationshipId: self.relationshipId
-                ) {
-                    self.onControl?(msg)
-                    if case .mediaOffer(let offer) = msg {
-                        self.onOffer?(offer)
+            if let data, !data.isEmpty {
+                if let key = self.sealKey {
+                    if let msg = try? Self.openControl(
+                        packet: data,
+                        key: key,
+                        expectedRelationshipId: self.relationshipId
+                    ) {
+                        self.noteInbound(conn.endpoint)
+                        self.onControl?(msg)
+                        if case .mediaOffer(let offer) = msg {
+                            self.onOffer?(offer)
+                        }
                     }
                 }
             }
             if error == nil {
                 self.receiveLoop(on: conn)
             }
+        }
+    }
+
+    private func noteInbound(_ endpoint: NWEndpoint) {
+        let host = Self.hostString(endpoint)
+        guard !host.isEmpty, host != "127.0.0.1", !host.hasPrefix("fe80") else { return }
+        inboundLock.lock()
+        inboundHost = host
+        inboundLock.unlock()
+    }
+
+    private static func hostString(_ endpoint: NWEndpoint) -> String {
+        guard case .hostPort(let host, _) = endpoint else { return "" }
+        switch host {
+        case .ipv4(let address):
+            return "\(address)"
+        case .ipv6(let address):
+            return "\(address)"
+        case .name(let name, _):
+            return name
+        @unknown default:
+            return ""
         }
     }
 }

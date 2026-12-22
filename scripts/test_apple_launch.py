@@ -24,9 +24,11 @@ def main():
     udid = device["udid"]
     bundle = "com.veltrix.aurumiv.smoke" + uuid.uuid4().hex
     candidate = ROOT/"dist/candidates"/f"{release.SHORT}-{release.BUILD_NUMBER}"/"AURUMIV-iPadOS.app"
+    if not candidate.exists():
+        candidate = candidate.parent/"device"/candidate.name
     info = plistlib.loads((candidate/"Info.plist").read_bytes())
     assert info["CFBundleVersion"] == release.BUILD_NUMBER
-    assert info["UIBackgroundModes"] == ["fetch"]
+    assert info["UIBackgroundModes"] == ["fetch","audio"]
     assert info["BGTaskSchedulerPermittedIdentifiers"] == ["com.veltrix.aurumiv.refresh"]
     info["CFBundleIdentifier"] = bundle
     info["CFBundleSupportedPlatforms"] = ["iPhoneSimulator"]

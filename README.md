@@ -1,9 +1,30 @@
-# AURUM IV · CONFLUENTIA 0.9.2 (92)
+# AURUM IV · CONFLUENTIA 0.9.3 (93)
 
 Internal candidate for macOS and iPadOS. Production clearance remains false.
 The application release, the Rust ABI (0.8.0-confluentia), the CIVITAS core lineage
 (0.9.0) and the JUNXIS image version are independent. The Git tag names a historical
 commit. The current workspace includes additional changes.
+
+## 0.9.3 · Private calls on the local network
+
+Start a voice or video call on the Mac. On iPad, open 我 → 本地网络 → 私人语音、视频与屏幕共享 and choose voice or video. Both participants must be bound to each other and open the call on the same LAN. Where broadcast discovery is blocked, enter the Mac address shown in its call window on the iPad. Calls do not ring a closed client. Device sync uses separate invitations and does not copy credentials.
+
+The camera is opt-in on voice calls. Switching video keeps the audio path open. Screen sharing temporarily owns the video path. The Mac shares the first display. Check its contents before sharing. ReplayKit shares the iPad application. On iPad, camera and screen uplinks stop on backgrounding. The system controls picture-in-picture availability. The Mac uses a separate floating window. The microphone status shows whether system voice processing is available.
+
+Video is capped at 8 fps. The quality indicator is a ceiling. Actual dimensions depend on the input and preserve aspect ratio. Current peers measure encrypted round trips and estimate missing frames from frame counters. Reordering may inflate the estimate. Loss of 3% or 220 ms RTT lowers the ceiling to 720p. Loss of 8% or 500 ms RTT lowers it to 480p. Five healthy reports recover one step. Local encoder pressure can independently lower the ceiling. No guaranteed quality over congested networks. No independent security audit is implied.
+
+To test on a Mac with the native frameworks already built, run the following from the repository root. The two-hour run uses synthetic input, two local endpoints and the native H.264 and UDP media implementations.
+
+```sh
+work=$(mktemp -d)
+bash scripts/build_call_soak.sh "$work/soak"
+caffeinate -i "$work/soak" 7200
+python3 scripts/test_call_network.py "$work/soak"
+bash scripts/build_call_soak.sh "$work/recovery" scripts/CallRecovery.swift
+python3 scripts/test_call_network.py "$work/recovery" --recovery
+```
+
+The Apple acceptance target checks two-way synchronization and a short encrypted PCM and H.264 exchange between a Mac and physical iPad. The physical test supplies the host address directly. The Catalyst test uses Bonjour. For manual sync, the invitation shows an optional direct address to enter alongside the private code.
 
 ## 0.9.2 · My devices
 
@@ -35,7 +56,7 @@ In a VITA chat, select 待发 to see queued messages and letters, attachments, a
 
 Configure the relay through the connection status button. Reopen the same vault and keep the app in the foreground for automatic retry after a network interruption. The local relay regression restarts with 34 messages and one attachment queued, removes the original file before retry and checks each received ID and the downloaded bytes.
 
-## 0.9.2 build and regression checks
+## 0.9.3 build and regression checks
 
 Apple Silicon Mac, Apple Command Line Tools or Xcode, Swift 6.3, Rust with Cargo and Python 3.13. Run from the project root.
 
@@ -49,9 +70,9 @@ bash scripts/check_macos.sh
 
 This builds both helpers from the local sources, generates the three ARM64 FFI slices and builds and starts the app with isolated data. It checks the Rust, Python and Mac test suites plus three local relay scenarios. The initial run needs network access for missing dependencies. Without Xcode, mac_tests.py uses a pinned Swift corelibs XCTest checkout. Set AURUM_XCTEST_SOURCE to an existing checkout at that revision to reuse it. The iPad peer case requires Xcode and an iPad simulator and runs separately via scripts/test_apple_delivery.py after a simulator-ready build is prepared.
 
-The reliability test uses an isolated temporary vault and terminates only its own test process and Release app instances. It exercises an interrupted 100 MiB transfer, 50 network cycles, 1,000 consecutive sends, offline migration and byte comparison. Run it separately with `python3 scripts/test_reliability.py "dist/candidates/0.9.2-92/AURUM IV.app"`.
+The reliability test uses an isolated temporary vault and terminates only its own test process and Release app instances. It exercises an interrupted 100 MiB transfer, 50 network cycles, 1,000 consecutive sends, offline migration and byte comparison. Run it separately with `python3 scripts/test_reliability.py "dist/candidates/0.9.3-93/AURUM IV.app"`.
 
-For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `dist/candidates/0.9.2-92/AURUM IV.app`. Both shell commands accept a fresh .app path as their first argument for repeated builds. Existing bundles are preserved. Set AURUM_CARGO_OFFLINE=1 for cached Rust dependencies. This private build is for testing. The OPERA helper uses test-policy containers. Production clearance stays off.
+For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `dist/candidates/0.9.3-93/AURUM IV.app`. Both shell commands accept a fresh .app path as their first argument for repeated builds. Existing bundles are preserved. Set AURUM_CARGO_OFFLINE=1 for cached Rust dependencies. This private build is for testing. The OPERA helper uses test-policy containers. Production clearance stays off.
 
 ## Foreground delivery and pairing in 0.8.7
 

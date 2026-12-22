@@ -133,7 +133,7 @@ struct AURUMIVPhysicalApp: App {
         "CFBundleShortVersionString": release.SHORT,
         "CFBundleVersion": release.BUILD_NUMBER,
         "LSRequiresIPhoneOS": True,
-        "UIBackgroundModes": ["fetch"],
+        "UIBackgroundModes": ["fetch","audio"],
         "BGTaskSchedulerPermittedIdentifiers": ["com.veltrix.aurumiv.refresh"],
         "MinimumOSVersion": "16.0",
         "UIDeviceFamily": [1, 2],

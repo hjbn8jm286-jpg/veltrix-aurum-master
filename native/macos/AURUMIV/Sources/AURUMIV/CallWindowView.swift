@@ -13,7 +13,7 @@ struct CallWindowView: View {
     @ObservedObject private var mediaBridge = AurumCallMediaBridge.shared
     @ObservedObject private var screenCapture = AurumScreenCapture.shared
 
-    @State private var cameraEnabled: Bool = true
+    @State private var cameraEnabled: Bool = false
     private var muted: Bool { mediaBridge.isMuted }
     @State private var screenSharing: Bool = false
     @State private var activeCameraPosition: String = "front"
@@ -46,11 +46,16 @@ struct CallWindowView: View {
                     ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if !mediaBridge.qualityLine.isEmpty { Text(mediaBridge.qualityLine).font(.caption) }
                     Text(callPostureLine)
                         .font(.caption2)
                         .foregroundStyle(.orange)
                     if !mediaBridge.recoveryLine.isEmpty {
                         Text(mediaBridge.recoveryLine).foregroundStyle(.orange)
+                    }
+                    if mediaBridge.active && mediaBridge.peerEndpoint.isEmpty,
+                       let ip = AurumCallMediaBridge.primaryLANAddress() {
+                        Text("在对方 iPad 上输入本机地址 " + ip).font(.caption).textSelection(.enabled)
                     }
                     Text(mediaBridge.statusLine)
                         .font(.caption2.monospaced())
@@ -132,7 +137,7 @@ struct CallWindowView: View {
                     }
                 }
 
-                if let remote = mediaBridge.remotePreviewImage, cameraEnabled {
+                if let remote = mediaBridge.remotePreviewImage {
                     VStack {
                         HStack {
                             Spacer()
@@ -174,8 +179,10 @@ struct CallWindowView: View {
 
             Divider()
 
+            Button { CallPanel.shared.show() } label: { Label("画中画", systemImage: "pip.enter") }
+                .disabled(!mediaBridge.active)
             // Native call controls
-            HStack(spacing: 18) {
+            HStack(spacing: 10) {
                 Button {
                     let next = !mediaBridge.isMuted
                     mediaBridge.setMuted(next)
@@ -187,6 +194,7 @@ struct CallWindowView: View {
 
                 Button {
                     cameraEnabled.toggle()
+                    mediaBridge.setCameraEnabled(cameraEnabled)
                     Task { await store.toggleCallCamera(cameraEnabled) }
                 } label: {
                     Label(cameraEnabled ? "关闭摄像头" : "开启摄像头", systemImage: cameraEnabled ? "video.fill" : "video.slash.fill")
@@ -266,7 +274,12 @@ struct CallWindowView: View {
             .padding(14)
             .background(AurumColors.card(for: scheme))
         }
+        .onAppear {
+            cameraEnabled = store.rtcSession?.videoEnabled ?? (store.rtcSession?.mediaKind == "video")
+            mediaBridge.setCameraEnabled(cameraEnabled)
+        }
         .onDisappear {
+            CallPanel.shared.close()
             Task {
                 await AurumCallMediaBridge.shared.stop()
                 await AurumScreenCapture.shared.stop()
@@ -402,7 +415,8 @@ final class CameraContainerView: NSView, AVCaptureVideoDataOutputSampleBufferDel
         do {
             let input = try AVCaptureDeviceInput(device: device)
             session.beginConfiguration()
-            session.sessionPreset = .medium
+            session.sessionPreset = session.canSetSessionPreset(.hd1920x1080) ? .hd1920x1080 :
+                (session.canSetSessionPreset(.hd1280x720) ? .hd1280x720 : .medium)
             if let old = currentInput {
                 session.removeInput(old)
             }
@@ -471,7 +485,7 @@ final class CameraContainerView: NSView, AVCaptureVideoDataOutputSampleBufferDel
             currentInput = input
             session.commitConfiguration()
             appliedPosition = preferredPosition
-            h264Encoder.reset()
+            videoQueue.sync { h264Encoder.reset() }
             let pos = device.position == .back ? "back" : (device.position == .front ? "front" : "external")
             onStatus("已切换真实摄像头 \(pos)：\(device.localizedName)")
         } catch {
@@ -488,7 +502,7 @@ final class CameraContainerView: NSView, AVCaptureVideoDataOutputSampleBufferDel
         guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer),
               let slot = videoBudget.reserve(screen: false, elapsed: now - lastVideoSendAt) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        guard let packet = h264Encoder.encode(pixels, time: pts, framesPerSecond: slot.fps) else {
+        guard let scaled = slot.scale(pixels), let packet = h264Encoder.encode(scaled, time: pts, framesPerSecond: slot.fps) else {
             videoBudget.finish(slot, success: false)
             return
         }
@@ -502,11 +516,45 @@ final class CameraContainerView: NSView, AVCaptureVideoDataOutputSampleBufferDel
         videoOutput?.setSampleBufferDelegate(nil, queue: nil)
         videoOutput = nil
         currentInput = nil
-        h264Encoder.reset()
+        videoQueue.sync { h264Encoder.reset() }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             if self?.session.isRunning == true {
                 self?.session.stopRunning()
             }
         }
+    }
+}
+
+@MainActor private final class CallPanel {
+    static let shared = CallPanel()
+    private let panel = NSPanel(contentRect:NSRect(x:0,y:0,width:360,height:220),
+        styleMask:[.titled,.closable,.resizable,.nonactivatingPanel],backing:.buffered,defer:true)
+    private init() {
+        panel.title = "AURUM IV · 私人通话"
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.isExcludedFromWindowsMenu = true
+        panel.center()
+    }
+    func show() {
+        panel.contentView = NSHostingView(rootView:FloatingCall())
+        panel.orderFrontRegardless()
+    }
+    func close() { panel.close(); panel.contentView = nil }
+}
+
+private struct FloatingCall: View {
+    @ObservedObject var bridge = AurumCallMediaBridge.shared
+    var body: some View {
+        ZStack {
+            Color.black
+            if let remote = bridge.remotePreviewImage {
+                Image(decorative:remote,scale:1).resizable().scaledToFit()
+            } else { Label("语音通话",systemImage:"waveform").foregroundColor(.white) }
+        }
+        .frame(minWidth:200,minHeight:112)
+        .onChange(of:bridge.active) { if !$0 { CallPanel.shared.close() } }
     }
 }

@@ -19,6 +19,8 @@ public final class AurumScreenCapture: ObservableObject {
     @Published public var previewImage: UIImage?
     @Published public var displayName: String = ""
 
+    @Published private(set) var starting = false
+    private var generation = UUID()
     private let encoder = AurumH264Encoder()
     private var lastSendAt: CFAbsoluteTime = 0
     private let minInterval: CFAbsoluteTime = 0.125 // ~8 fps
@@ -30,7 +32,7 @@ public final class AurumScreenCapture: ObservableObject {
     }
 
     public func start() {
-        if active {
+        if active || starting {
             statusLine = "屏幕共享已在进行"
             return
         }
@@ -40,6 +42,9 @@ public final class AurumScreenCapture: ObservableObject {
             statusLine = "屏幕共享不可用（模拟器或系统限制）· ReplayKit unavailable"
             return
         }
+        starting = true
+        let id = UUID()
+        generation = id
         framesCaptured = 0
         framesSent = 0
         encoder.reset()
@@ -48,31 +53,42 @@ public final class AurumScreenCapture: ObservableObject {
         recorder.startCapture(handler: { [weak self] sampleBuffer, bufferType, error in
             if let error {
                 Task { @MainActor in
-                    self?.active = false
+                    guard self?.generation == id else { return }
+                    self?.finishStop(error:error)
                     self?.statusLine = "屏幕共享中断：\(error.localizedDescription)"
                 }
                 return
             }
             guard bufferType == .video else { return }
             Task { @MainActor in
+                guard self?.generation == id, self?.active == true else { return }
                 self?.handleSample(sampleBuffer)
             }
         }, completionHandler: { [weak self] error in
             Task { @MainActor in
                 guard let self else { return }
+                guard self.generation == id else {
+                    if error == nil { self.stop() }
+                    return
+                }
+                self.starting = false
                 if let error {
                     self.active = false
                     self.statusLine = "屏幕共享失败（需录屏许可）：\(error.localizedDescription)"
                     return
                 }
+                guard AurumCallMediaBridge.shared.shouldPushCameraFrames else { self.stop(); return }
                 self.active = true
-                let uplink = AurumScreenShareUplink.shared.configured ? "SFrame UDP" : "本地编码（未配媒体对端）"
+                AurumCallMediaBridge.shared.setScreenShareActive(true)
+                let uplink = "通话上行"
                 self.statusLine = "屏幕共享中 · ReplayKit · \(self.displayName) · \(uplink)"
             }
         })
     }
 
     public func stop() {
+        generation = UUID()
+        AurumCallMediaBridge.shared.setScreenShareActive(false)
         let recorder = RPScreenRecorder.shared()
         if recorder.isRecording {
             recorder.stopCapture { [weak self] error in
@@ -86,6 +102,9 @@ public final class AurumScreenCapture: ObservableObject {
     }
 
     private func finishStop(error: Error?) {
+        generation = UUID()
+        starting = false
+        AurumCallMediaBridge.shared.setScreenShareActive(false)
         encoder.reset()
         active = false
         previewImage = nil
@@ -107,18 +126,16 @@ public final class AurumScreenCapture: ObservableObject {
         }
 
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        guard let packet = encoder.encode(pixels, time: pts, framesPerSecond: 8) else {
+        let bridge = AurumCallMediaBridge.shared
+        guard let slot = bridge.videoBudget.reserve(screen:true,elapsed:now-lastSendAt) else { return }
+        guard let scaled = slot.scale(pixels), let packet = encoder.encode(scaled, time: pts, framesPerSecond: slot.fps) else {
+            bridge.videoBudget.finish(slot,success:false)
             statusLine = "屏幕共享编码失败 · \(displayName)"
             return
         }
         lastSendAt = now
         framesSent += 1
-        AurumScreenShareUplink.shared.sendEncodedVideo(packet)
-        if framesSent % 8 == 0 {
-            let up = AurumScreenShareUplink.shared
-            let upLine = up.configured ? "uplink=\(up.framesSent)" : "uplink=0(local)"
-            statusLine = "屏幕共享上行 tx=\(framesSent) cap=\(framesCaptured) · \(upLine) · \(displayName)"
-        }
+        bridge.sendEncodedVideoFrame(packet,slot:slot)
     }
 
     /// Encode a synthetic BGRA frame (XCT / offline proof without ReplayKit consent).

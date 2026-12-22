@@ -1,5 +1,6 @@
 // Compiled into the independent Apple acceptance target only.
 import Foundation
+import Network
 import SwiftUI
 
 @main
@@ -40,7 +41,10 @@ private struct ProbeView:View {
         defer { store.nativeRelay.stop(); engine.close() }
         let sync = store.nativeRelay.mirror
         let owner = store.localVid
-        sync.join(invitation)
+        let address = ProcessInfo.processInfo.environment["AURUM_MIRROR_ADDRESS"]?.split(separator:":") ?? []
+        if address.count == 2, let target = DeviceSync.directEndpoint(address.joined(separator:":")) {
+            sync.join(invitation,direct:target)
+        } else { sync.join(invitation) }
         func until(_ predicate:() -> Bool) async throws {
             for _ in 0..<450 {
                 if predicate() { return }
@@ -66,7 +70,17 @@ private struct ProbeView:View {
         store.changeShared("collab.todo_toggle",args:["todo_id":todo.id])
         _ = try engine.invoke(op:"message.local_send",args:["body":"tablet-"+first.text])
         try store.reloadFromRustCore()
-        try await until { store.messages.count == 3 && store.messages.last?.text == "ack-"+first.text }
+        try await until { store.messages.count == 3 }
+        if !address.isEmpty {
+            let command = (store.messages.last?.text ?? "").split(separator:"|")
+            guard command.count == 4,command[0] == "av",let transfer = UUID(uuidString:String(command[1])),
+                  let nonce = UUID(uuidString:String(command[2])),let port = UInt16(command[3]) else { throw DeviceSync.Failure.frame }
+            let trial = try ContinuumTrial(transfer:transfer,nonce:nonce,safety:invitation,initiator:true,host:String(address[0]))
+            defer { trial.stop() }
+            _ = try await trial.listen()
+            try await trial.verify(peerPort:port)
+            guard trial.verified else { throw DeviceSync.Failure.frame }
+        } else if store.messages.last?.text != "ack-"+first.text { throw DeviceSync.Failure.frame }
         guard store.localVid == owner, !store.bound else { throw DeviceSync.Failure.frame }
         _ = try engine.invoke(op:"message.local_send",args:["body":"done-"+first.text])
         try store.reloadFromRustCore()

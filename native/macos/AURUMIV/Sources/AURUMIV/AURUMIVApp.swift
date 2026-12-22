@@ -25,16 +25,6 @@ struct AURUMIVApp: App {
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredColorScheme)
                 .frame(minWidth: 900, minHeight: 620)
-                .task {
-                    store.loadProductModePrefs()
-                    if store.needsModeChooser || store.productMode == nil {
-                        store.isBooting = false
-                        return
-                    }
-                    if store.identity == nil {
-                        await store.enterProductMode(store.productMode ?? .vita)
-                    }
-                }
                 .onReceive(Timer.publish(every:5,on:.main,in:.common).autoconnect()) { _ in
                     guard store.biometricLockEnabled, !store.isLocked, !store.isBooting, store.identity != nil else { return }
                     let keyboard = CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.keyDown)
@@ -106,6 +96,18 @@ struct AURUMIVApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Bootstrap once per application, including launches with no restored window.
+        Task { @MainActor in
+            let store = AurumAppStore.shared
+            store.loadProductModePrefs()
+            if store.needsModeChooser || store.productMode == nil {
+                store.isBooting = false
+                return
+            }
+            if store.identity == nil {
+                await store.enterProductMode(store.productMode ?? .vita)
+            }
+        }
         ContinuumPhysicalMacRunner.runIfConfigured()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)

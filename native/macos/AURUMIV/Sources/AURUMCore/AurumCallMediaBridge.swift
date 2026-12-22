@@ -47,6 +47,31 @@ public final class AurumCallMediaBridge: ObservableObject {
 
     public let policy = AurumMediaCallPolicy()
     private var transport: AurumLiveMediaTransport?
+    @Published public private(set) var qualityLine = ""
+    private var cameraOn = true
+    private var monitor: Task<Void,Never>?
+    private var link = CallLink()
+
+    public func setCameraEnabled(_ value: Bool) {
+        cameraOn = value
+        refreshPushFlag()
+    }
+
+    private func monitorLink(_ tx: AurumLiveMediaTransport) {
+        monitor?.cancel()
+        link = CallLink()
+        monitor = Task { [weak self, weak tx] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for:.seconds(1))
+                guard !Task.isCancelled, let self, let tx, self.transport === tx, self.active else { return }
+                if self.link.imageExpired { self.remotePreviewImage = nil }
+                guard self.mediaKeyVersion == "v3" else { continue }
+                let packet = self.link.ping(budget:self.videoBudget)
+                _ = try? await tx.sendEncryptedFrame(payload:packet,kind:.audioPCM16)
+            }
+        }
+    }
+
     private var heartbeatTask: Task<Void, Never>?
     private var relationshipId: String = ""
     private var safetyNumber: String = ""
@@ -192,7 +217,16 @@ public final class AurumCallMediaBridge: ObservableObject {
                     if self.remoteSoundEnabled { self.voice.receive(packet) }
                 }
             }
-            tx.onDecryptedFrame = { [weak self] kind, payload, _, counter in
+            tx.onDecryptedFrame = { [weak self] kind, payload, kid, counter in
+                Task { @MainActor in
+                    guard let self, self.sessionID == generation, self.active, !self.peerEndpoint.isEmpty else { return }
+                    self.link.count(counter,kid:kid)
+                    if kind == .audioPCM16, payload.count < 32, self.mediaKeyVersion == "v3" {
+                        let result = self.link.process(payload,budget:self.videoBudget)
+                        if let line = result.line { self.qualityLine = line }
+                        if let echo = result.reply { _ = try? await self.transport?.sendEncryptedFrame(payload:echo,kind:.audioPCM16) }
+                    }
+                }
                 if kind == .audioPCM16 {
                     // The separate 320-byte silence heartbeat must never open an output device.
                     if payload.count == 640 { sink.yield(.init(bytes: payload, counter: counter)) }
@@ -204,6 +238,7 @@ public final class AurumCallMediaBridge: ObservableObject {
                     self.framesRecv += 1
                     if kind == .videoH264, let pixels = self.h264Decoder.decode(payload),
                        let image = self.h264Decoder.makeCGImage(from: pixels) {
+                        self.link.image()
                         self.remotePreviewImage = image
                         self.statusLine = "SFrame 远端视频 rx=\(self.framesRecv) · \(image.width)x\(image.height) · verified=\(self.policy.sframeE2EEVerified)"
                     } else {
@@ -273,7 +308,7 @@ public final class AurumCallMediaBridge: ObservableObject {
     }
 
     /// Broadcast sealed media endpoint on the dedicated control plane.
-    public func announceDedicatedSignal(lanHost: String? = nil) {
+    public func announceDedicatedSignal(lanHost: String? = nil, destination: String = "") {
         guard active, listeningPort > 0, !relationshipId.isEmpty else { return }
         let host = lanHost ?? Self.continuumAnnounceHost()
         let offer = AurumCallSignalChannel.Offer(
@@ -285,6 +320,7 @@ public final class AurumCallMediaBridge: ObservableObject {
             directionalKeys: true
         )
         let unicast: String? = {
+            if !destination.isEmpty { return destination }
             if let env = ProcessInfo.processInfo.environment["AURUM_MEDIA_PEER"],
                let parsed = Self.parseHostPort(env) {
                 return parsed.0
@@ -317,8 +353,8 @@ public final class AurumCallMediaBridge: ObservableObject {
             signalingChannel = "dedicated-udp"
             let keyNote = mediaKeyVersion == "v3" ? "双向独立密钥" : "旧版兼容模式"
             statusLine = "专用信令已对接 \(offer.host):\(offer.mediaPort) · \(keyNote)"
-            // Answer so caller learns our media port too.
-            announceDedicatedSignal()
+            // Offer a direct reply on networks that block broadcast.
+            announceDedicatedSignal(destination:offer.host)
         } catch {
             statusLine = "专用信令对端连接失败：\(error.localizedDescription)"
         }
@@ -584,6 +620,7 @@ public final class AurumCallMediaBridge: ObservableObject {
         voice.reset()
         peerEndpoint = "\(host):\(port)"
         refreshPushFlag()
+        monitorLink(tx)
         statusLine = "已连接 \(host):\(port) · 本端 :\(listeningPort) · SFrame AES-256-GCM"
         restartUplink()
     }
@@ -716,6 +753,7 @@ public final class AurumCallMediaBridge: ObservableObject {
     /// Stop media/signal without wiping CONTINUUM identity (used during epoch rekey).
     private func stopPreservingContinuumIdentity() async {
         sessionID = UUID()
+        monitor?.cancel(); monitor = nil; qualityLine = ""
         voiceTask?.cancel()
         voiceTask = nil
         voice.reset()
@@ -790,7 +828,7 @@ public final class AurumCallMediaBridge: ObservableObject {
     public nonisolated let videoBudget = CallVideoBudget()
 
     private func refreshPushFlag() {
-        videoBudget.configure(connected: shouldPushCameraFrames, screen: screenShareActive)
+        videoBudget.configure(connected: shouldPushCameraFrames && (cameraOn || screenShareActive), screen: screenShareActive)
     }
 
     public func setScreenShareActive(_ active: Bool) {

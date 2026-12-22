@@ -498,11 +498,6 @@ struct IOSConstellationCanvas: View {
 
 struct MeView: View {
     @EnvironmentObject private var store: AppStore
-    @ObservedObject private var screenCapture = AurumScreenCapture.shared
-    @ObservedObject private var screenUplink = AurumScreenShareUplink.shared
-    @State private var peerHostDraft = ""
-    @State private var peerPortDraft = "49000"
-
     var body: some View {
         List {
             Section("产品模式") {
@@ -529,45 +524,8 @@ struct MeView: View {
                     LabeledContent("时间胶囊", value: "\(store.timeCapsules.count)")
                 }
             }
-            Section("屏幕共享 · ReplayKit → SFrame") {
-                Text(screenCapture.statusLine)
-                    .font(.caption)
-                    .foregroundStyle(AurumTheme.ivory.opacity(0.75))
-                LabeledContent("ReplayKit", value: screenCapture.recorderAvailable ? "available" : "unavailable")
-                LabeledContent("帧", value: "cap=\(screenCapture.framesCaptured) enc=\(screenCapture.framesSent) up=\(screenUplink.framesSent)")
-                TextField("媒体对端 host", text: $peerHostDraft)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("UDP port", text: $peerPortDraft)
-                    .keyboardType(.numberPad)
-                Button(screenUplink.configured ? "更新 SFrame 对端" : "配置 SFrame 对端") {
-                    let port = UInt16(peerPortDraft) ?? 0
-                    let keyMaterial = Data((store.safetyNumber + "|screen-share-v1").utf8)
-                    let key = Data(SHA256.hash(data: keyMaterial))
-                    screenUplink.configure(host: peerHostDraft, port: port, baseKey: key)
-                }
-                .foregroundStyle(AurumTheme.gold)
-                .disabled(!store.bound || peerHostDraft.isEmpty)
-                Button(screenCapture.active ? "停止屏幕共享" : "开始屏幕共享") {
-                    if screenCapture.active {
-                        screenCapture.stop()
-                    } else {
-                        screenCapture.start()
-                    }
-                }
-                .foregroundStyle(AurumTheme.gold)
-                if let preview = screenCapture.previewImage {
-                    Image(uiImage: preview)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxHeight: 160)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                Text(store.language == .en
-                    ? "One-to-one private call media. No group calls. Without a paired peer, video is encoded and previewed on this device only. Call encryption is not independently verified."
-                    : "一对一私人通话。不做多方会议。未配对时只在本机编码和预览。通话加密尚未独立核验。")
-                    .font(.caption2)
-                    .foregroundStyle(AurumTheme.ivory.opacity(0.55))
+            Section("本地网络") {
+                NavigationLink("私人语音、视频与屏幕共享") { TabletCall() }
             }
             Section(store.language == .en ? "Quiet and privacy" : "免打扰与隐私") {
                 Picker(store.language == .en ? "Language" : "界面语言", selection: Binding(

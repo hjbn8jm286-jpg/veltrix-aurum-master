@@ -70,6 +70,13 @@ private final class DeviceMicSource: CallMicSource {
 
     func begin(emit: @escaping @Sendable (Data) -> Void, changed: @escaping @MainActor () -> Void) throws -> String {
         let input = engine.inputNode
+        do {
+            try input.setVoiceProcessingEnabled(true)
+            input.isVoiceProcessingBypassed = false
+            input.isVoiceProcessingAGCEnabled = true
+        } catch {
+            // Unsupported routes retain the normal input, with visible status.
+        }
         let format = input.outputFormat(forBus: 0)
         guard !tapped, let framer = CallPCMFramer(format: format) else {
             throw CocoaError(.featureUnsupported)
@@ -83,7 +90,9 @@ private final class DeviceMicSource: CallMicSource {
         ) { _ in
             Task { @MainActor in changed() }
         }
-        return AVCaptureDevice.default(for: .audio)?.localizedName ?? "系统默认麦克风"
+        let name = AVCaptureDevice.default(for: .audio)?.localizedName ?? "系统默认麦克风"
+        return name + (input.isVoiceProcessingEnabled && !input.isVoiceProcessingBypassed
+            ? " · 系统降噪与回声消除" : " · 普通输入，建议使用耳机")
     }
 
     func end() {

@@ -91,7 +91,7 @@ def main():
                 sign(app,args.profile,args.device,BUNDLE)
             run("xcrun","devicectl","device","install","app","--device",args.device,app,timeout=120)
         host=sp.Popen([sys.executable,ROOT/"scripts/mac_tests.py","AppleMirrorTests"],cwd=ROOT,
-                      env=dict(os.environ,AURUM_MIRROR_TEST_DIR=str(root)))
+                      env=dict(os.environ,AURUM_MIRROR_TEST_DIR=str(root),AURUM_PHYSICAL_LINK="0" if args.catalyst else "1"))
         client=None
         try:
             for _ in range(600):
@@ -106,7 +106,8 @@ def main():
                                                HOME=tmp,CFFIXED_USER_HOME=tmp))
             else:
                 run("xcrun","devicectl","device","process","launch","--device",args.device,
-                    "--terminate-existing",BUNDLE,env=dict(os.environ,DEVICECTL_CHILD_AURUM_MIRROR_PROBE=code),
+                    "--terminate-existing",BUNDLE,env=dict(os.environ,DEVICECTL_CHILD_AURUM_MIRROR_PROBE=code,
+                        DEVICECTL_CHILD_AURUM_MIRROR_ADDRESS=(root/"address").read_text().strip()),
                     timeout=60)
             if host.wait(timeout=210):
                 raise RuntimeError("Apple peer test failed")

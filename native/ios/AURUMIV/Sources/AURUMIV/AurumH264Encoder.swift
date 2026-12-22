@@ -25,7 +25,8 @@ public final class AurumH264Encoder {
         if session == nil || dimensions != size || configuredFPS != framesPerSecond {
             reset()
             var created: VTCompressionSession?
-            let rate = min(32_000_000, max(1_500_000, size.0 * size.1 * (framesPerSecond > 30 ? 8 : 6)))
+            let baseRate = min(32_000_000, max(1_500_000, size.0 * size.1 * (framesPerSecond > 30 ? 8 : 6)))
+            let rate = framesPerSecond < 8 ? max(250_000, baseRate * max(1, framesPerSecond) / 8) : baseRate
             for lowLatency in [true, false] {
                 let spec: [CFString: Any]? = lowLatency
                     ? [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true]
