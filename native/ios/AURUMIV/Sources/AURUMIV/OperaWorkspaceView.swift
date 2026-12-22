@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import SwiftUI
 
 /// OPERA five-tab shell — full command surface parity with Mac `OperaWorkspaceView`.
@@ -282,6 +283,7 @@ private struct DeskItem: Identifiable {
     var title: String
     var body: String
     var status = "open"
+    var attachment: OperaEngine.Attachment? = nil
     var local: Bool { id.hasPrefix("local-") }
 }
 
@@ -306,7 +308,7 @@ private struct Desk: View {
     private var items: [DeskItem] {
         switch tab {
         case .docs:
-            return store.operaDocs.filter { !$0.revoked }.map { DeskItem(id:$0.id,title:$0.title,body:$0.body) }
+            return store.operaDocs.filter { !$0.revoked }.map { DeskItem(id:$0.id,title:$0.title,body:$0.body,attachment:store.operaEngine?.state.deskFiles[$0.id]) }
         case .tasks:
             return store.operaTasks.map { DeskItem(id:$0.id,title:$0.title,body:"",status:$0.status) }
         default:
@@ -323,7 +325,7 @@ private struct Desk: View {
     private func save(_ item: DeskItem, remove: Bool = false) throws {
         guard let engine = store.operaEngine else { throw CocoaError(.fileWriteUnknown) }
         try engine.saveLocal(tab, id:item.id.isEmpty ? nil : item.id, title:item.title, body:item.body,
-                             status:item.status, remove:remove)
+                             status:item.status, remove:remove, attachment:item.attachment, replaceFile:true)
         store.reloadOperaWorkspace()
     }
     var body: some View {
@@ -402,6 +404,7 @@ private struct Desk: View {
                 VStack(alignment:.leading,spacing:6) {
                     if !item.title.isEmpty { Text(item.title).font(.headline).strikethrough(item.status == "confirmed") }
                     if !item.body.isEmpty { Text(item.body).lineLimit(4) }
+                    if let file = item.attachment { Label(file.name,systemImage:"paperclip").font(.caption) }
                     if item.status == "running" { Text("进行中").font(.caption).foregroundStyle(.secondary) }
                     if !item.local { Text("协作记录 · 只读").font(.caption).foregroundStyle(.secondary) }
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
@@ -424,6 +427,9 @@ private struct DeskEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var saveFailed = false
     @State private var discard = false
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var attachmentError = false
     private var editable:Bool { item.local || item.id.isEmpty }
     private var valid:Bool {
         ((tab != .docs && tab != .tasks) || !item.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
@@ -461,13 +467,52 @@ private struct DeskEditor: View {
             } else {
                 ScrollView { Text(item.title + "\n" + item.body).textSelection(.enabled) }
             }
-            if saveFailed { Text("未能保存，输入已保留。请检查可用空间后重试。").foregroundStyle(.orange) }
+            if tab == .docs {
+                if let file = item.attachment {
+                    Label(file.name,systemImage:"paperclip").lineLimit(1)
+                    HStack {
+                        Button("另存附件") { exporting = true }
+                        if editable { Button("移除附件",role:.destructive) { item.attachment = nil } }
+                    }
+                } else if editable {
+                    Button("添加附件（最多 4 MiB）") { importing = true }
+                }
+                if attachmentError { Text("请检查文件权限、名称和大小后重试。").foregroundStyle(.orange) }
+            }
+            if saveFailed { Text("未能保存，输入已保留。请检查可用空间及附件总量（最多 8 MiB）。").foregroundStyle(.orange) }
         }.padding(24).interactiveDismissDisabled(editable)
         #if os(macOS)
         .frame(minWidth:480,minHeight:220)
         #endif
+        .fileImporter(isPresented:$importing,allowedContentTypes:[.data]) { selection in
+            guard let url = try? selection.get() else {return}
+            do {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                let file = try FileHandle(forReadingFrom:url)
+                defer { try? file.close() }
+                let contents = try file.read(upToCount:4*1024*1024+1) ?? Data()
+                item.attachment = try OperaEngine.Attachment(name:url.lastPathComponent,data:contents)
+                attachmentError = false
+            } catch { attachmentError = true }
+        }
+        .fileExporter(isPresented:$exporting,document:item.attachment.map { DeskFile(bytes:$0.data) },
+            contentType:.data,defaultFilename:item.attachment?.name ?? "附件") { result in
+                if case .failure = result {attachmentError = true}
+        }
         .confirmationDialog("放弃本次编辑？",isPresented:$discard,titleVisibility:.visible) {
             Button("放弃更改",role:.destructive) { dismiss() }
         }
     }
+}
+
+private struct DeskFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    let bytes: Data
+    init(bytes:Data) {self.bytes = bytes}
+    init(configuration:ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        bytes = data
+    }
+    func fileWrapper(configuration:WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents:bytes) }
 }

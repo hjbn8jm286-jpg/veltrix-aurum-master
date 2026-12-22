@@ -87,6 +87,8 @@ class DatagramRelay(asyncio.DatagramProtocol):
 class Room:
     def __init__(self, config):
         self.users = config['devices']
+        self.desk_rooms = {}
+        self.desk_devices = set()
         self.sockets = {}
         self.ring = self.pending = self.live = None
         self.confirmed = set()
@@ -293,11 +295,56 @@ class Room:
             if self.absent.get(name) is marker:
                 await self.hangup(name)
 
+    async def workspace(self, ws, login):
+        # A separate authenticated two-device channel. No storage, no calls.
+        parts = login.split(' ')
+        if len(parts) != 3 or not re.fullmatch('[0-9a-f]{64}', parts[1]):
+            return
+        room = parts[1]
+        device = next((n for n,d in self.users.items()
+                       if secrets.compare_digest(d['token'],parts[2])), None)
+        if not device or device in self.desk_devices:
+            return
+        peers = self.desk_rooms.setdefault(room, {})
+        if len(peers) >= 2:
+            return
+        self.desk_devices.add(device)
+        peers[device] = ws
+        try:
+            if len(peers) == 2:
+                for socket in list(peers.values()):
+                    await asyncio.wait_for(socket.send('ready'), 5)
+            else:
+                await ws.send('waiting')
+            window, total = time.monotonic(), 0
+            async for frame in ws:
+                if not isinstance(frame, bytes) or not 0 < len(frame) <= 131072 or len(peers) != 2:
+                    return
+                if time.monotonic() - window > 10:
+                    window, total = time.monotonic(), 0
+                total += len(frame)
+                if total > 64*1024*1024:
+                    return
+                peer = next(s for s in peers.values() if s is not ws)
+                await asyncio.wait_for(peer.send(frame), 10)
+        except (ConnectionClosed, asyncio.TimeoutError):
+            pass
+        finally:
+            self.desk_devices.discard(device)
+            peers.pop(device, None)
+            if self.desk_rooms.get(room) is peers:
+                self.desk_rooms.pop(room, None)
+            for other in list(peers.values()):
+                await other.close(code=1001)
+
     async def client(self, ws):
         name=None
         try:
             login=await asyncio.wait_for(ws.recv(),5)
             if not isinstance(login,str) or len(login)>180 or not login.isascii():
+                return
+            if login.startswith('desk1 '):
+                await self.workspace(ws,login)
                 return
             if login.startswith('edge '):
                 for host, token in self.nodes.items():

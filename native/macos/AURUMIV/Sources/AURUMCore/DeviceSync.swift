@@ -363,7 +363,7 @@ struct DeviceSyncPanel:View {
     var body:some View {
         VStack(alignment:.leading,spacing:10) {
             Label("我的设备同步",systemImage:"ipad.and.macbook").font(.headline)
-            Text("仅限自己的 Mac 和 iPad。连接后会双向合并两台设备的聊天、附件、书信、回忆、笔记和日程。不会复制登录凭据或聊天会话。")
+            Text("仅限自己的 Mac、iPad 和 iPhone。连接后会双向合并两台设备的聊天、附件、书信、回忆、笔记和日程。不会复制登录凭据或聊天会话。")
                 .font(.callout)
             if let relay = sync.relay { DeviceInbox(relay:relay) }
             if sync.active {
@@ -486,6 +486,8 @@ public struct DeskSyncButton: View {
     let engine: OperaEngine?
     let refresh: () -> Void
     @StateObject private var sync = DeviceSync(workspace:true)
+    @StateObject private var remote = PublicDesk()
+    @State private var useInternet = false
     @State private var showing = false
     @State private var address = ""
     @State private var code = ""
@@ -496,11 +498,11 @@ public struct DeskSyncButton: View {
     }
     public var body: some View {
         Button { showing = true } label: {
-            Label(sync.active ? sync.status : "同步工作空间",systemImage:"arrow.triangle.2.circlepath")
+            Label(remote.active ? remote.status : (sync.active ? sync.status : "同步工作空间"),systemImage:"arrow.triangle.2.circlepath")
         }.disabled(engine == nil)
         .accessibilityIdentifier("desk.sync")
-        .onDisappear { sync.stop(); code = "" }
-        .onChange(of:phase) { if $0 == .background { sync.stop(); code = "" } }
+        .onDisappear { sync.stop(); remote.stop(); code = "" }
+        .onChange(of:phase) { if $0 == .background { sync.stop(); remote.stop(); code = "" } }
         .sheet(isPresented:$showing) {
             VStack(alignment:.leading,spacing:16) {
                 HStack {
@@ -508,6 +510,13 @@ public struct DeskSyncButton: View {
                     Spacer()
                     Button("关闭") { showing = false }
                 }
+                Picker("网络",selection:$useInternet) {
+                    Text("局域网").tag(false)
+                    Text("公网与协作").tag(true)
+                }.pickerStyle(.segmented).disabled(sync.active || remote.active)
+                if useInternet, let engine {
+                    PublicDeskPanel(client:remote,engine:engine,refresh:refresh)
+                } else {
                 Text("仅与自己的设备配对。两端在同一局域网时，自动合并本机笔记、文档、任务和纪要，包括删除操作。不同步私人资料。")
                 Text("同一记录同时编辑时只保留一个版本，请避免同时修改。关闭此面板后继续同步，退出工作空间或转入后台即停止。").font(.callout).foregroundStyle(.secondary)
                 if let engine {
@@ -539,6 +548,7 @@ public struct DeskSyncButton: View {
                     }
                 }
                 Text(sync.status).foregroundStyle(.secondary)
+                }
             }.padding(24)
             #if os(macOS)
             .frame(width:470)

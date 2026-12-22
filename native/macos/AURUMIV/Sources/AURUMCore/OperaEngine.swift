@@ -7,6 +7,20 @@ import Security
 /// Prisma via `OperaPrismaHostBridge` (HOST_BRIDGE). VHub/Meet/VTX/Contract are
 /// host-complete lifecycles with honest runtime labels (not fabricated EL0 native-live).
 public final class OperaEngine: @unchecked Sendable {
+    public struct Attachment: Codable, Equatable, Sendable {
+        public let name: String
+        public let data: Data
+        public init(name:String,data:Data) throws {
+            self.name = name
+            self.data = data
+            guard valid else { throw CocoaError(.fileReadCorruptFile) }
+        }
+        var valid:Bool {
+            !name.isEmpty && name != "." && name != ".." && name.utf8.count <= 255 &&
+            name.rangeOfCharacter(from:CharacterSet(charactersIn:"/:\\").union(.controlCharacters)) == nil &&
+            data.count <= 4 * 1024 * 1024
+        }
+    }
     public struct Snapshot: Codable, Equatable, Sendable {
         public var vid: String
         public var displayName: String
@@ -18,6 +32,7 @@ public final class OperaEngine: @unchecked Sendable {
         public var inviteToken: String
         public var refuseComm: Bool
         public var devices: [String]
+        public var deskFiles: [String:Attachment] = [:]
         var deskVersions: [String:DeskVersion] = [:]
         public var works: [AurumOperaWorkItem]
         public var docs: [AurumOperaDocItem]
@@ -69,7 +84,7 @@ public final class OperaEngine: @unchecked Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case deskVersions
+            case deskFiles, deskVersions
             case vid, displayName, relPhase, bound, peerVid, peerName, domainId, inviteToken
             case refuseComm, devices, works, docs, tasks, meetId, meetState, congressCheck
             case vtxState, vtxReserved, vtxSettled, contractId, contractState
@@ -78,6 +93,7 @@ public final class OperaEngine: @unchecked Sendable {
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            deskFiles = try c.decodeIfPresent([String:Attachment].self,forKey:.deskFiles) ?? [:]
             deskVersions = try c.decodeIfPresent([String:DeskVersion].self,forKey:.deskVersions) ?? [:]
             vid = try c.decode(String.self, forKey: .vid)
             displayName = try c.decode(String.self, forKey: .displayName)
@@ -993,6 +1009,7 @@ public final class OperaEngine: @unchecked Sendable {
     }
 
     private struct DeskPacket: Codable {
+        var files: [String:Attachment]?
         var versions: [String:DeskVersion]
         var notes: [AurumOperaWorkItem]
         var docs: [AurumOperaDocItem]
@@ -1001,6 +1018,8 @@ public final class OperaEngine: @unchecked Sendable {
             versions = s.deskVersions
             notes = s.works.filter { $0.id.hasPrefix("local-") && ["note","minutes"].contains($0.kind) }
             docs = s.docs.filter { $0.id.hasPrefix("local-") && !$0.revoked }
+            let docIDs = Set(docs.map(\.id))
+            files = s.deskFiles.filter { docIDs.contains($0.key) }
             tasks = s.tasks.filter { $0.id.hasPrefix("local-") }
             let live = Set(notes.map(\.id) + docs.map(\.id) + tasks.map(\.id))
             versions = versions.filter { $0.value.deleted || live.contains($0.key) }
@@ -1010,16 +1029,33 @@ public final class OperaEngine: @unchecked Sendable {
         }
     }
 
-    func deskPayload() throws -> Data {
+    func deskPayload(only scope:String? = nil) throws -> Data {
         lock.lock()
         defer { lock.unlock() }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(DeskPacket(state))
+        var packet = DeskPacket(state)
+        if let scope {
+            packet.notes = []
+            packet.tasks = []
+            packet.docs.removeAll { $0.id != scope }
+            packet.files = packet.files?.filter { $0.key == scope }
+            packet.versions = packet.versions.filter { $0.key == scope && (!$0.value.deleted && !packet.docs.isEmpty) }
+        }
+        return try encoder.encode(packet)
     }
 
-    func applyDesk(_ data:Data) throws -> Int {
+    func applyDesk(_ data:Data, only scope:String? = nil) throws -> Int {
         let packet = try JSONDecoder().decode(DeskPacket.self,from:data)
+        let uploads = packet.files ?? [:]
+        let docIDs = Set(packet.docs.map(\.id))
+        guard uploads.allSatisfy({ docIDs.contains($0.key) && $0.value.valid }),
+              uploads.values.reduce(0, { $0 + $1.data.count }) <= 8*1024*1024 else { throw CocoaError(.fileReadCorruptFile) }
+        if let scope {
+            guard packet.notes.isEmpty, packet.tasks.isEmpty, docIDs.isSubset(of:[scope]),
+                  Set(packet.versions.keys) == docIDs, !packet.versions.values.contains(where:{$0.deleted})
+            else { throw CocoaError(.fileReadNoPermission) }
+        }
         let ids = packet.notes.map(\.id) + packet.docs.map(\.id) + packet.tasks.map(\.id)
         let live = Set(ids)
         guard packet.versions.count <= 50000, ids.count == live.count,
@@ -1033,6 +1069,10 @@ public final class OperaEngine: @unchecked Sendable {
               }) else { throw CocoaError(.fileReadCorruptFile) }
         lock.lock()
         defer { lock.unlock() }
+        if let scope, state.docs.contains(where:{$0.id == scope && $0.revoked}) ||
+            state.tasks.contains(where:{$0.id == scope}) || state.works.contains(where:{$0.id == scope}) {
+            throw CocoaError(.fileReadNoPermission)
+        }
         let current = DeskPacket(state)
         let changed = Set(packet.versions.compactMap { id,v -> String? in
             if let old = current.versions[id], old >= v { return nil }
@@ -1050,7 +1090,11 @@ public final class OperaEngine: @unchecked Sendable {
         next.works.insert(contentsOf:packet.notes.filter { changed.contains($0.id) },at:0)
         next.docs.insert(contentsOf:packet.docs.filter { changed.contains($0.id) },at:0)
         next.tasks.insert(contentsOf:packet.tasks.filter { changed.contains($0.id) },at:0)
-        for id in changed { next.deskVersions[id] = packet.versions[id] }
+        for id in changed {
+            next.deskVersions[id] = packet.versions[id]
+            next.deskFiles[id] = uploads[id]
+        }
+        guard next.deskFiles.values.reduce(0, { $0 + $1.data.count }) <= 8*1024*1024 else { throw CocoaError(.fileWriteOutOfSpace) }
         try Self.saveSealed(next,to:stateURL,passphrase:sealPassphrase)
         state = next
         return changed.count
@@ -1059,7 +1103,7 @@ public final class OperaEngine: @unchecked Sendable {
     /// Local entries never establish a peer, send invitations, or change shared records.
     @discardableResult
     public func saveLocal(_ tab: AurumOperaTab, id: String? = nil, title: String = "",
-                          body: String = "", status: String = "open", remove: Bool = false) throws -> String {
+                          body: String = "", status: String = "open", remove: Bool = false, attachment: Attachment? = nil, replaceFile: Bool = false) throws -> String {
         lock.lock()
         defer { lock.unlock() }
         let key = id ?? "local-" + UUID().uuidString
@@ -1096,6 +1140,11 @@ public final class OperaEngine: @unchecked Sendable {
                 else { next.tasks[i].title = title; next.tasks[i].status = status }
             } else { throw invalid }
         case .me: throw invalid
+        }
+        if tab == .docs {
+            if remove { next.deskFiles[key] = nil }
+            else if replaceFile || attachment != nil { next.deskFiles[key] = attachment }
+            guard next.deskFiles.values.reduce(0, { $0 + $1.data.count }) <= 8*1024*1024 else { throw CocoaError(.fileWriteOutOfSpace) }
         }
         let revision = (disk.deskVersions[key]?.revision ?? 0) + 1
         next.deskVersions[key] = DeskVersion(revision:revision,writer:disk.vid,deleted:remove)
