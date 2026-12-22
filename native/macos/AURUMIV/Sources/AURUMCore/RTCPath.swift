@@ -30,6 +30,7 @@ struct IceMessage: Codable {
     private var started = false
     private var offerer = false
     private var selected = "WebRTC"
+    private(set) var relayed = false
     private var connected = false
     private var lastReceive = ContinuousClock.now
     private var paused = false
@@ -48,6 +49,7 @@ struct IceMessage: Codable {
         guard !started else { return }
         started = true
         offerer = grant.offer
+        relayed = relayOnly
         let config = LKRTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.tcpCandidatePolicy = .disabled
@@ -118,7 +120,8 @@ struct IceMessage: Codable {
                 if self.available {
                     if self.lastReceive.duration(to:.now) > .seconds(4) { self.close();return }
                     // Keep probing while WSS carries media through transient stalls.
-                    if !self.paused && self.lastReply.duration(to:.now) > .milliseconds(1250) {
+                    let timeout:Duration = self.relayed ? .milliseconds(2450) : .milliseconds(1250)
+                    if !self.paused && self.lastReply.duration(to:.now) > timeout {
                         self.paused = true
                         self.healthyReplies = 0
                         self.route?("WSS")
@@ -166,11 +169,11 @@ struct IceMessage: Codable {
                 if bytes[0] == 0 {
                     _ = channel.sendData(LKRTCDataBuffer(data:Data([1,id]),isBinary:true))
                 } else if bytes[0] == 1, let start = self.pending.removeValue(forKey:id),
-                          start.duration(to:.now) < .milliseconds(1100) {
+                          start.duration(to:.now) < .milliseconds(self.relayed ? 1800 : 1100) {
                     self.lastReply = .now
                     if self.paused {
                         self.healthyReplies += 1
-                        if self.healthyReplies >= 3 {
+                        if self.healthyReplies >= (self.relayed ? 8 : 3) {
                             self.paused = false
                             self.update()
                         }
@@ -199,6 +202,7 @@ struct IceMessage: Codable {
         let relay = [local,remote].contains { $0.sdp.contains(" typ relay") }
         Task { @MainActor [weak self] in
             guard let self,pc === self.peer else {return}
+            self.relayed = relay
             self.selected = relay ? "WebRTC · TURN":"WebRTC · UDP"
             self.update()
         }

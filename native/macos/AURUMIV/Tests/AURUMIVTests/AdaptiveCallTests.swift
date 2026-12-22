@@ -30,6 +30,22 @@ final class AdaptiveCallTests: XCTestCase {
         }
     }
 
+    func testRelayStartsConservativelyAndRecovers() throws {
+        let budget = CallVideoBudget()
+        budget.configure(connected:true,screen:false)
+        budget.beginRelay()
+        let slot = try XCTUnwrap(budget.reserve(screen:false,elapsed:1))
+        XCTAssertEqual(slot.height,480)
+        XCTAssertEqual(slot.fps,15)
+        budget.finish(slot,success:true,elapsed:.milliseconds(10))
+        for _ in 0..<10 { budget.observeLink(loss:0,rtt:.milliseconds(40)) }
+        XCTAssertEqual(budget.height,1080)
+        budget.beginRelay()
+        XCTAssertEqual(budget.height,480)
+        budget.resetLink()
+        XCTAssertEqual(budget.height,1080)
+    }
+
     func testResolutionLadderAndRecovery() throws {
         let budget = CallVideoBudget()
         budget.configure(connected:true,screen:false)

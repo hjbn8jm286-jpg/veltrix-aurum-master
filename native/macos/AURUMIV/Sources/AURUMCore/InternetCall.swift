@@ -38,7 +38,9 @@ import SwiftUI
         path.route = { [weak self,weak path] value in
             guard let self,let path,self.rtc === path else {return}
             if self.mediaPath == "WSS" && value != "WSS" { self.media?.mediaPathReady() }
-            if self.mediaPath != "WSS" && value == "WSS" { self.media?.videoBudget.beginRelay() }
+            if self.mediaPath != value && (value == "WSS" || path.relayed) {
+                self.media?.videoBudget.beginRelay()
+            }
             self.mediaPath = value
         }
         path.signal = { [weak self,weak path] msg in
