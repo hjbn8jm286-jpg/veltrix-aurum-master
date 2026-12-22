@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import CryptoKit
+import Compression
 
 @MainActor final class PublicDesk: ObservableObject {
     @Published private(set) var active = false
@@ -13,6 +14,48 @@ import CryptoKit
     private let bound = 16 * 1024 * 1024
     nonisolated static let endpoint = URL(string:"wss://rtc.aurumiv.com:8443/workspace")!
     enum Issue: Error { case frame, scope, limit }
+
+    // Authenticate the encoding flag and exact uncompressed size with the payload.
+    nonisolated static func pack(_ data:Data) -> Data {
+        if data.isEmpty { return data }
+        var result = Data([0])
+        if data.count > 512 {
+            var packed = Data(count:data.count)
+            let written = packed.withUnsafeMutableBytes { dst in
+                data.withUnsafeBytes { src in
+                    compression_encode_buffer(dst.bindMemory(to:UInt8.self).baseAddress!,dst.count,
+                        src.bindMemory(to:UInt8.self).baseAddress!,src.count,nil,COMPRESSION_LZFSE)
+                }
+            }
+            if written > 0 && written+4 < data.count {
+                result[0] = 1
+                var length = UInt32(data.count).bigEndian
+                withUnsafeBytes(of:&length) { result.append(contentsOf:$0) }
+                result.append(packed.prefix(written))
+                return result
+            }
+        }
+        result.append(data)
+        return result
+    }
+
+    nonisolated static func unpack(_ bytes:Data) throws -> Data {
+        guard let flag=bytes.first else {return Data()}
+        if flag == 0 { return Data(bytes.dropFirst()) }
+        guard flag == 1,bytes.count > 5 else {throw Issue.frame}
+        let length=bytes.dropFirst().prefix(4).reduce(0) { $0*256+Int($1) }
+        guard length > 0,length <= 16*1024*1024 else {throw Issue.limit}
+        var plain=Data(count:length+1)
+        let written = plain.withUnsafeMutableBytes { dst in
+            bytes.withUnsafeBytes { src in
+                compression_decode_buffer(dst.bindMemory(to:UInt8.self).baseAddress!,dst.count,
+                    src.bindMemory(to:UInt8.self).baseAddress!.advanced(by:5),src.count-5,nil,COMPRESSION_LZFSE)
+            }
+        }
+        guard written == length else {throw Issue.frame}
+        plain.removeLast()
+        return plain
+    }
 
     func stop(_ message:String = "") {
         expiry?.cancel()
@@ -84,11 +127,11 @@ import CryptoKit
                 @MainActor func publish() async throws {
                     let data = try engine.deskPayload(only:document)
                     guard data.count <= self.bound else { throw Issue.limit }
-                    let plain = data == previous ? Data() : data
+                    let plain = data == previous ? Data() : Self.pack(data)
                     guard let bytes = try AES.GCM.seal(plain,using:key,authenticating:context(true)).combined else {throw Issue.frame}
                     var offset = 0
                     while offset < bytes.count {
-                        let end = min(offset+120000,bytes.count)
+                        let end = min(offset+32768,bytes.count)
                         var frame = Data([end == bytes.count ? 1 : 0])
                         frame.append(bytes[offset..<end])
                         try await ws.send(.data(frame))
@@ -105,8 +148,12 @@ import CryptoKit
                         if last == 1 {break}
                     }
                     guard self.socket === ws else {throw CancellationError()}
-                    let data = try AES.GCM.open(AES.GCM.SealedBox(combined:bytes),using:key,authenticating:context(false))
-                    if !data.isEmpty { if try engine.applyDesk(data,only:document) > 0 {refresh()} }
+                    let data = try Self.unpack(AES.GCM.open(AES.GCM.SealedBox(combined:bytes),using:key,authenticating:context(false)))
+                    if !data.isEmpty {
+                        if try engine.applyDesk(data,only:document) > 0 {refresh()}
+                        // The sender already has this exact snapshot.
+                        previous = data
+                    }
                 }
                 while self.socket === ws {
                     try Task.checkCancellation()

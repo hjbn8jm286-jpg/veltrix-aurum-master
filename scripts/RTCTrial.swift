@@ -1,6 +1,9 @@
 import AVFoundation
 import Combine
 import Network
+#if os(iOS)
+import UIKit
+#endif
 #if os(macOS)
 @testable import AURUMCore
 #endif
@@ -66,7 +69,7 @@ import Network
             let encoder = AurumH264Encoder()
             let start = ContinuousClock.now
             var last = -30
-            for n in 0..<3600 {
+            for n in 0..<7200 {
                 if Task.isCancelled || !bridge.active { break }
                 if let slot = bridge.videoBudget.reserve(screen:false,elapsed:Double(n-last)/30) {
                     last = n
@@ -83,6 +86,11 @@ import Network
         }
     }
     func tablet() async throws {
+        #if os(iOS)
+        let previous = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = previous }
+        #endif
         let monitor = NWPathMonitor()
         monitor.start(queue:DispatchQueue(label:"lab.network"))
         defer { monitor.cancel() }
@@ -100,7 +108,7 @@ import Network
         let start = ContinuousClock.now
         all = 0; decoded = 0; mid = 0; low = 0; worst = .zero; last = start
         let baseRTC = route.rtcVideo, baseWSS = route.wssVideo, baseUDP = route.udpVideo
-        for _ in 0..<110 {
+        for _ in 0..<225 {
             let path = monitor.currentPath
             let access = path.usesInterfaceType(.cellular) ? "cellular" : (path.usesInterfaceType(.wifi) ? "wifi" : "other")
             worst = max(worst,(last ?? start).duration(to:.now))
@@ -108,6 +116,14 @@ import Network
             try await Task.sleep(for:.seconds(1))
             if !bridge.active { break }
         }
+        #if os(iOS)
+        let output = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("rtc-result.json")
+        let elapsed = start.duration(to:.now).components
+        let stats: [String:Any] = ["total":all,"full":decoded,"mid":mid,"low":low,
+            "seconds":Double(elapsed.seconds)+Double(elapsed.attoseconds)/1e18,
+            "gap":Double(worst.components.seconds)+Double(worst.components.attoseconds)/1e18]
+        try JSONSerialization.data(withJSONObject:stats).write(to:output,options:.atomic)
+        #endif
         Self.mark("done "+String(decoded))
         video?.cancel()
         await route.disconnect()
@@ -116,6 +132,31 @@ import Network
 #if os(macOS)
 @main struct RelayRun {
     @MainActor static func main() async throws {
+        if ProcessInfo.processInfo.environment["AURUM_TEST_TABLET_ONLY"] == "1" {
+            let caller = RelayTrial()
+            try caller.open("AURUM_LAB_B")
+            try await caller.until { caller.route.online }
+            caller.route.dial()
+            try await caller.until { caller.bridge.active }
+            try caller.startVideo()
+            try await caller.until { caller.all > 0 }
+            caller.all=0; caller.decoded=0; caller.mid=0; caller.low=0
+            caller.worst = .zero
+            let start = ContinuousClock.now
+            caller.last = start
+            for i in 1...180 {
+                try await Task.sleep(until:start + .seconds(i),clock:.continuous)
+                guard caller.bridge.active else {throw URLError(.networkConnectionLost)}
+                caller.worst = max(caller.worst,(caller.last ?? start).duration(to:.now))
+                if i % 10 == 0 {
+                    print("elapsed",i,"frames",caller.all,"1080",caller.decoded,"720",caller.mid,"480",caller.low,"gap",caller.worst,"rtc",caller.route.rtcVideo,"udp",caller.route.udpVideo,"wss",caller.route.wssVideo)
+                    fflush(stdout)
+                }
+            }
+            await caller.route.hangUp()
+            await caller.route.disconnect()
+            return
+        }
         let a = RelayTrial(), b = RelayTrial()
         try a.open("AURUM_LAB_A")
         try b.open("AURUM_LAB_B")
