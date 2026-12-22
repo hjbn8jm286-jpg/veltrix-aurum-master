@@ -30,7 +30,12 @@ def catalyst(destination):
     exe = destination/"Contents/MacOS/MirrorProbe"
     exe.parent.mkdir(parents=True)
     rtc=ROOT/"native/xcframework/LiveKitWebRTC.xcframework/ios-arm64_x86_64-maccatalyst"
-    run("swiftc","-F",rtc,"-framework","LiveKitWebRTC","-Xlinker","-rpath","-Xlinker",rtc,"-swift-version","5","-target","arm64-apple-ios16.0-macabi","-sdk",sdk,
+    # The upstream Catalyst slice is unsigned. Embed and sign a private copy for the test process.
+    framework=destination/"Contents/Frameworks/LiveKitWebRTC.framework"
+    framework.parent.mkdir(parents=True,exist_ok=True)
+    run("ditto","--noextattr","--norsrc","--arch","arm64",rtc/framework.name,framework)
+    run("codesign","--force","--sign","-","--timestamp=none",framework)
+    run("swiftc","-F",rtc,"-framework","LiveKitWebRTC","-Xlinker","-rpath","-Xlinker","@executable_path/../Frameworks","-swift-version","5","-target","arm64-apple-ios16.0-macabi","-sdk",sdk,
         "-Fsystem",support/"System/Library/Frameworks","-I",support/"usr/include",
         "-I",IOS_HDR,"-Xcc","-fmodule-map-file="+str(IOS_HDR/"module.modulemap"),
         *sorted(IOS_SRC.glob("*.swift")),ROOT/"scripts/MirrorProbe.swift",ROOT/"scripts/RelayTrial.swift",
@@ -71,6 +76,15 @@ def sign(app,profile,device,bundle):
     with tempfile.TemporaryDirectory() as tmp:
         entitlement = Path(tmp)/"entitlements.plist"
         entitlement.write_bytes(plistlib.dumps(ent))
+        # Finder may add metadata while building under a synced Documents folder.
+        # Only remove these two signing-incompatible attributes in the staging app.
+        for node in (app, *app.rglob("*")):
+            if node.is_symlink():
+                continue
+            if node.is_dir() and node.suffix in {".app", ".framework"}:
+                attrs = sp.check_output(["/usr/bin/xattr",node],text=True).splitlines()
+                for attr in set(attrs) & {"com.apple.FinderInfo","com.apple.ResourceFork"}:
+                    run("/usr/bin/xattr","-d",attr,node)
         run("codesign","--force","--sign",identity,"--timestamp=none",app/"Frameworks/LiveKitWebRTC.framework")
         run("codesign","--force","--sign",identity,"--entitlements",entitlement,"--timestamp=none",app)
     run("codesign","--verify","--strict","--deep",app)

@@ -41,14 +41,14 @@ private struct OperaWorkPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            header("Work · 工作消息", "opera work / work-letter · 全关系生命周期")
+            header("工作消息", "与工作伙伴沟通，或写一封工作信。")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
-                    Button("Establish") { _ = store.invokeOpera("rel establish peer-opera-counterpart") }
-                    Button("Invite") { _ = store.invokeOpera("rel invite") }
-                    Button("Pause") { _ = store.invokeOpera("rel pause") }
-                    Button("Resume") { _ = store.invokeOpera("rel resume") }
-                    Button("Dissolve", role: .destructive) { _ = store.invokeOpera("rel dissolve") }
+                    Button("建立协作") { _ = store.invokeOpera("rel establish peer-opera-counterpart") }
+                    Button("邀请") { _ = store.invokeOpera("rel invite") }
+                    Button("暂停") { _ = store.invokeOpera("rel pause") }
+                    Button("继续") { _ = store.invokeOpera("rel resume") }
+                    Button("结束协作", role: .destructive) { _ = store.invokeOpera("rel dissolve") }
                 }
             }
             HStack {
@@ -65,9 +65,7 @@ private struct OperaWorkPane: View {
                 .buttonStyle(.borderedProminent)
                 .tint(AurumTheme.gold)
             }
-            if !store.operaLastInvoke.isEmpty {
-                Text(store.operaLastInvoke).font(.caption2.monospaced()).foregroundStyle(.secondary)
-            }
+
             List(store.operaWorks) { item in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.kind.uppercased()).font(.caption2.monospaced()).foregroundStyle(.secondary)
@@ -90,14 +88,7 @@ private struct OperaDocsPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            header("Docs · 文档", "import/grant/revoke/restore + Prisma attest")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack {
-                    Button("backend=host") { _ = store.invokeOpera("prisma backend host") }
-                    Button("Attest") { _ = store.invokeOpera("prisma attest") }
-                    Button("Persona-meet") { _ = store.invokeOpera("prisma persona-file-meet run") }
-                }
-            }
+            header("文档", "管理文档内容和访问权限。")
             HStack {
                 TextField("标题", text: $title).textFieldStyle(.roundedBorder)
                 TextField("正文", text: $bodyText).textFieldStyle(.roundedBorder)
@@ -115,7 +106,7 @@ private struct OperaDocsPane: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(doc.title).font(.headline)
-                        if doc.revoked { Text("REVOKED").font(.caption2.monospaced()).foregroundStyle(.red) }
+                        if doc.revoked { Text("已撤销").font(.caption2.monospaced()).foregroundStyle(.red) }
                         Spacer()
                         Button("授权") { _ = store.invokeOpera("doc grant \(doc.id)") }
                         if !doc.revoked {
@@ -143,7 +134,7 @@ private struct OperaTasksPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            header("Tasks / VHub", "全生命周期 · VHub create/assign/result")
+            header("任务", "共同跟进约定、进度与交付。")
             HStack {
                 TextField("任务标题", text: $title).textFieldStyle(.roundedBorder)
                 Button("创建") {
@@ -175,7 +166,7 @@ private struct OperaTasksPane: View {
                     Button("接受") { store.setOperaTaskStatus(id: task.id, status: "accepted") }
                     Button("交付") { store.setOperaTaskStatus(id: task.id, status: "delivered") }
                     Button("确认") { store.setOperaTaskStatus(id: task.id, status: "confirmed") }
-                    Button("VHub Result") { _ = store.invokeOpera("vhub result \(task.id) done") }
+                    Button("提交结果") { _ = store.invokeOpera("vhub result \(task.id) done") }
                 }
                 .listRowBackground(AurumTheme.ink)
             }
@@ -195,43 +186,38 @@ private struct OperaMeetPane: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                header("Meet / VTX / Contract", "全生命周期 · 诚实 runtime")
+                header("会议与约定", "结算功能仅供模拟，不涉及真实资金。")
                 TextField("会议 ID", text: $meetingId).textFieldStyle(.roundedBorder)
                 HStack {
-                    Button("Invite") {
+                    Button("邀请") {
                         store.ensureOperaRelationActive()
                         let id = meetingId.trimmingCharacters(in: .whitespacesAndNewlines)
                         _ = store.invokeOpera(id.isEmpty ? "meet invite" : "meet invite \(id)")
                     }
-                    Button("Join") {
+                    Button("加入") {
                         store.ensureOperaRelationActive()
                         _ = store.invokeOpera("meet join")
                     }
-                    Button("Leave") { _ = store.invokeOpera("meet leave") }
-                    Button("Congress") { _ = store.invokeOpera("meet congress-check") }
+                    Button("离开") { _ = store.invokeOpera("meet leave") }
+                    Button("检查参会资格") { _ = store.invokeOpera("meet congress-check") }
                 }
                 HStack {
-                    TextField("VTX", text: $vtxAmount).frame(width: 64).textFieldStyle(.roundedBorder)
-                    Button("Reserve") {
+                    TextField("模拟金额", text: $vtxAmount).frame(width: 64).textFieldStyle(.roundedBorder)
+                    Button("模拟预留") {
                         store.ensureOperaRelationActive()
                         _ = store.invokeOpera("vtx reserve \(vtxAmount)")
                     }
-                    Button("Execute") { _ = store.invokeOpera("vtx execute") }
-                    Button("Settle") { _ = store.invokeOpera("vtx settle") }
+                    Button("模拟执行") { _ = store.invokeOpera("vtx execute") }
+                    Button("模拟结算") { _ = store.invokeOpera("vtx settle") }
                 }
                 HStack {
-                    Button("Contract draft") {
+                    Button("创建草案") {
                         store.ensureOperaRelationActive()
                         _ = store.invokeOpera("contract draft NDA")
                     }
-                    Button("Sign") { _ = store.invokeOpera("contract sign") }
-                    Button("Bind-settle") { _ = store.invokeOpera("contract bind-settle") }
+                    Button("模拟签署") { _ = store.invokeOpera("contract sign") }
+                    Button("关联结算") { _ = store.invokeOpera("contract bind-settle") }
                 }
-                Text(store.operaLastInvoke.isEmpty ? "—" : store.operaLastInvoke)
-                    .font(.caption.monospaced())
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AurumTheme.ink, in: RoundedRectangle(cornerRadius: 8))
             }
             .padding()
         }
@@ -245,31 +231,36 @@ private struct OperaMePane: View {
 
     var body: some View {
         List {
-            Section("OPERA 身份与隔离") {
-                LabeledContent("模式", value: "OPERA")
-                LabeledContent("Surface", value: store.operaSurfaceLine)
-                LabeledContent("Prisma", value: "\(store.operaMeta["prisma"] ?? "0") / \(store.operaMeta["prisma_backend"] ?? "-")")
-                LabeledContent("Rel", value: store.operaMeta["rel_phase"] ?? "-")
-                LabeledContent("Meet", value: store.operaMeta["meet"] ?? "-")
-                LabeledContent("VTX", value: store.operaMeta["vtx"] ?? "-")
-                LabeledContent("VHub", value: store.operaMeta["vhub"] ?? "0")
-                LabeledContent("production_clearance", value: "false")
-                LabeledContent("live_market", value: "0")
+            Section("工作空间") {
+                Text("内部测试版。工作资料与私人资料分开保存。")
+                Button("切换空间") { store.returnToModeChooser() }
             }
-            Section("全功能探测") {
-                Button("identity") { _ = store.invokeOpera("identity") }
-                Button("eco discover") { _ = store.invokeOpera("eco discover") }
-                Text("本机探测只验证 AURUM 服务响应，远程执行需另行验证。").font(.caption).foregroundStyle(.secondary)
-                Button("fed bridge-probe") { _ = store.invokeOpera("fed bridge-probe") }
-                Button("chapter31 status") { _ = store.invokeOpera("chapter31 status") }
-                Button("bridge exec-status") { _ = store.invokeOpera("bridge exec-status") }
-                Button("export archive") { _ = store.invokeOpera("export archive") }
-                Button("返回模式选择") { store.returnToModeChooser() }
-                    .foregroundStyle(AurumTheme.gold)
-            }
-            Section("最近回执") {
-                Text(store.operaLastInvoke.isEmpty ? "—" : store.operaLastInvoke)
-                    .font(.caption.monospaced())
+            Section {
+                DisclosureGroup("高级诊断与工具") {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        Button("backend=host") { _ = store.invokeOpera("prisma backend host") }
+                        Button("Attest") { _ = store.invokeOpera("prisma attest") }
+                        Button("Persona-meet") { _ = store.invokeOpera("prisma persona-file-meet run") }
+                    }
+                }
+                    LabeledContent("模式", value: "OPERA")
+                    LabeledContent("Surface", value: store.operaSurfaceLine)
+                    LabeledContent("Prisma", value: "\(store.operaMeta["prisma"] ?? "0") / \(store.operaMeta["prisma_backend"] ?? "-")")
+                    LabeledContent("Rel", value: store.operaMeta["rel_phase"] ?? "-")
+                    LabeledContent("会议", value: store.operaMeta["meet"] ?? "-")
+                    LabeledContent("模拟金额", value: store.operaMeta["vtx"] ?? "-")
+                    LabeledContent("VHub", value: store.operaMeta["vhub"] ?? "0")
+                    Button("identity") { _ = store.invokeOpera("identity") }
+                    Button("eco discover") { _ = store.invokeOpera("eco discover") }
+                    Text("本机探测只验证 AURUM 服务响应，远程执行需另行验证。").font(.caption).foregroundStyle(.secondary)
+                    Button("fed bridge-probe") { _ = store.invokeOpera("fed bridge-probe") }
+                    Button("chapter31 status") { _ = store.invokeOpera("chapter31 status") }
+                    Button("bridge exec-status") { _ = store.invokeOpera("bridge exec-status") }
+                    Button("export archive") { _ = store.invokeOpera("export archive") }
+                    Text(store.operaLastInvoke.isEmpty ? "—" : store.operaLastInvoke)
+                        .font(.caption.monospaced())
+                }
             }
         }
         .scrollContentBackground(.hidden)

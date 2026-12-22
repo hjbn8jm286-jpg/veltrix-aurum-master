@@ -68,11 +68,11 @@ struct RootView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("AURUM · VITA")
+                Text("AURUM IV")
                     .font(.system(.title3, design: .serif).weight(.semibold))
                     .tracking(2.5)
                     .foregroundStyle(AurumColors.accent(for: scheme))
-                Text("亿万人海，唯一连接")
+                Text(aurumText(store.language,"私人空间","Private space"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -85,10 +85,7 @@ struct RootView: View {
                 set: { if let v = $0 { store.selectedTab = v } }
             )) { tab in
                 Label {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(tab.enTitle).font(.body.weight(.medium))
-                        Text(tab.zhTitle).font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text(aurumText(store.language,tab.zhTitle,tab.enTitle)).font(.body.weight(.medium))
                 } icon: {
                     Image(systemName: tab.systemImage)
                         .foregroundStyle(store.selectedTab == tab ? AurumColors.accent(for: scheme) : .secondary)
@@ -105,7 +102,7 @@ struct RootView: View {
                 Circle()
                     .fill(store.isBound ? Color.green : Color.orange)
                     .frame(width: 8, height: 8)
-                Text(store.isBound ? store.peerDisplayName : "未建立唯一连接")
+                Text(store.isBound ? store.peerDisplayName : aurumText(store.language,"等待配对","Not paired"))
                     .font(.caption)
                     .lineLimit(1)
                 Spacer()
@@ -115,7 +112,7 @@ struct RootView: View {
                     Image(systemName: "rectangle.2.swap")
                 }
                 .buttonStyle(.borderless)
-                .help("返回 VITA / OPERA 模式选择")
+                .help("切换空间")
                 Button {
                     let next: AurumAppearanceMode = (store.appearanceMode == .dark) ? .light : .dark
                     store.appearanceMode = next
@@ -147,7 +144,7 @@ struct RootView: View {
 
     private var bootingView: some View {
         VStack(spacing: 14) {
-            Text(store.productMode == .opera ? "AURUM · OPERA" : "AURUM · VITA")
+            Text("AURUM IV")
                 .font(.system(.largeTitle, design: .serif).weight(.semibold))
                 .tracking(4)
                 .foregroundStyle(AurumColors.accent(for: scheme))
@@ -156,7 +153,7 @@ struct RootView: View {
                  : "Among billions, one connection.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            ProgressView("正在初始化端到端加密核心…")
+            ProgressView("正在打开空间…")
                 .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

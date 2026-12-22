@@ -102,9 +102,32 @@ struct ChatView: View {
     @State private var filename = ""
     @State private var downloading = false
 
-    var body: some View {
+    @State private var pairing:PairingEntry?
+    var body:some View {
+        ZStack {
+            if store.engine == nil {
+                if store.lastError != nil {
+                    VStack(spacing:18) {
+                        Text("无法打开私人空间，请解锁设备后重试。")
+                        Button("重试") { store.resumeVault() }
+                        Button("切换空间") { store.returnToModeChooser() }
+                    }
+                } else { ProgressView("正在打开私人空间…") }
+            } else if !store.bound && store.messages.isEmpty {
+                FirstConnection(english:store.language == .en) { pairing = $0 ? .invite : .receive }
+            } else { conversation }
+        }
+        .sheet(item:$pairing) { item in
+            ConnectionSheet(relay:store.nativeRelay,entry:item,english:store.language == .en)
+        }
+    }
+
+    private var conversation:some View {
         VStack(spacing: 0) {
-            DeliveryBar(relay:store.nativeRelay)
+            if store.bound {
+                ConnectionShortcut(relay:store.nativeRelay,pendingOnly:true,english:store.language == .en)
+                DeliveryBar(relay:store.nativeRelay,english:store.language == .en)
+            } else { Button("重新配对") { pairing = .resume } }
             HStack {
                 TextField("搜索消息和文件",text:$query).textFieldStyle(.roundedBorder)
                 Button { starredOnly.toggle() } label: { Image(systemName:starredOnly ? "star.fill":"star") }
@@ -516,28 +539,19 @@ struct MeView: View {
     @EnvironmentObject private var store: AppStore
     var body: some View {
         List {
-            Section("产品模式") {
-                LabeledContent("发行版", value: AurumIOSProductInfo.releaseName)
-                LabeledContent("当前空间", value: store.productMode?.enTitle ?? "未选择")
-                LabeledContent("核心 ABI", value: store.coreVersion)
-                Button("返回 VITA / OPERA 选择") {
-                    store.returnToModeChooser()
-                }
-                .foregroundStyle(AurumTheme.gold)
+            Section("私人空间") {
+                ConnectionShortcut(relay:store.nativeRelay,english:store.language == .en)
+                Button("切换空间") { store.returnToModeChooser() }
             }
             Section("我的设备") {
-                DeviceSyncPanel(sync:store.nativeRelay.mirror)
+                DeliveryBar(relay:store.nativeRelay,english:store.language == .en,settingsOnly:true)
                 NavigationLink("笔记、约定与待办") { DeviceWorkspaceView() }
             }
-            Section("唯一连接与专属域名") {
-                LabeledContent("设备", value: store.identity.label)
-                LabeledContent("连接状态", value: store.bound ? "已绑定" : "未绑定")
-                if !store.aurumDomainUri.isEmpty {
-                    LabeledContent("专属域", value: store.aurumDomainUri)
-                }
+            Section("两个人的连接") {
+                LabeledContent("连接状态",value:store.bound ? "已配对" : "等待配对")
                 if store.bound {
-                    LabeledContent("星座目录", value: store.currentConstellation().catalogCode)
-                    LabeledContent("时间胶囊", value: "\(store.timeCapsules.count)")
+                    LabeledContent("对方",value:store.peerName)
+                    LabeledContent("时间胶囊", value: String(store.timeCapsules.count))
                 }
             }
             Section("本地网络") {
@@ -561,6 +575,14 @@ struct MeView: View {
                     set: { store.persistQuiet(readReceipts: $0) }
                 ))
                 IOSQuietHoursControls()
+            }
+            Section {
+                DisclosureGroup("高级诊断") {
+                    LabeledContent("版本",value:AurumIOSProductInfo.shortVersion)
+                    LabeledContent("核心版本",value:store.coreVersion)
+                    if !store.aurumDomainUri.isEmpty { LabeledContent("专属域",value:store.aurumDomainUri) }
+                    if store.bound { LabeledContent("星座目录",value:store.currentConstellation().catalogCode) }
+                }
             }
             Section("安全说明") {
                 Text(store.language == .en

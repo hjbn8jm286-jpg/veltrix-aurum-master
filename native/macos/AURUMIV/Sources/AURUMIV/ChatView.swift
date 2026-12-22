@@ -38,24 +38,31 @@ struct ChatView: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if store.isBound || !store.messages.isEmpty {
-                boundChatBody
+                boundChatBody.searchable(text:$searchText,placement:.toolbar,prompt:"搜索本地聊天记录")
             } else {
                 unboundWelcomeCard
             }
         }
         .safeAreaInset(edge:.top) {
-            if store.zeroPythonMode { DeliveryBar(relay:store.nativeRelay) }
+            if store.zeroPythonMode && store.isBound {
+                VStack(spacing:0) {
+                    ConnectionShortcut(relay:store.nativeRelay,pendingOnly:true,english:store.language == .en)
+                    DeliveryBar(relay:store.nativeRelay,english:store.language == .en)
+                }
+            }
         }
         .background(AurumColors.canvas(for: scheme))
-        .navigationTitle(store.isBound ? store.peerDisplayName : "Chat · 聊天")
-        .navigationSubtitle(store.aurumDomain?.vosPrivateUri ?? (store.isBound ? "端到端加密 · 1:1 唯一连接" : "尚未建立唯一连接"))
+        .navigationTitle(store.isBound ? store.peerDisplayName : aurumText(store.language,"聊天","Chat"))
+        .navigationSubtitle(store.isBound ? aurumText(store.language,"私人对话","Private conversation") : "")
         .toolbar {
+            if store.isBound || !store.messages.isEmpty {
             ToolbarItem {
                 Button { onlyFavorites.toggle() } label: {
                     Label(onlyFavorites ? "显示全部" : "只看收藏",systemImage:onlyFavorites ? "star.fill" : "star")
                 }.help(onlyFavorites ? "显示全部" : "只看收藏")
+            }
             }
             if store.isBound {
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -80,7 +87,7 @@ struct ChatView: View {
                     } label: {
                         Label("视频通话", systemImage: "video")
                     }
-                    .help("发起 1:1 私人视频通话（原生 AVFoundation 窗口）")
+                    .help("发起私人视频通话")
 
                     Button {
                         showCollabSheet = true
@@ -94,7 +101,7 @@ struct ChatView: View {
                     } label: {
                         Label("红包 / 账本（模拟）", systemImage: "gift")
                     }
-                    .help("Stage-1 模拟测试模式（未启用真实资金交易）")
+                    .help("仅供模拟，不涉及真实资金")
 
                     Button {
                         Task { await store.syncNow() }
@@ -104,7 +111,11 @@ struct ChatView: View {
                 }
             }
         }
-        .searchable(text: $searchText, placement: .toolbar, prompt: "搜索本地聊天记录")
+        .sheet(item:$pairing) { item in
+            if store.zeroPythonMode {
+                ConnectionSheet(relay:store.nativeRelay,entry:item,english:store.language == .en)
+            } else { LegacyInvitation(entry:item).environmentObject(store) }
+        }
         .sheet(isPresented: $showCollabSheet) {
             CollabWorkspaceSheet().environmentObject(store)
         }
@@ -119,27 +130,9 @@ struct ChatView: View {
         }
     }
 
+    @State private var pairing:PairingEntry?
     private var unboundWelcomeCard: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "link.circle")
-                .font(.system(size: 48))
-                .foregroundStyle(AurumColors.accent(for: scheme))
-            Text("建立你的唯一连接")
-                .font(.title2.weight(.semibold))
-            Text("AURUM IV 同一时间只允许绑定一位对象——朋友、家人、伴侣或长期伙伴。双方主动确认后，系统将自动建立专属私人域与端到端加密通道。")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 460)
-            HStack(spacing: 12) {
-                Button("前往「我的」生成或接受邀请") {
-                    store.selectedTab = .me
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(AurumColors.accent(for: scheme))
-            }
-        }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        FirstConnection(english:store.language == .en) { pairing = $0 ? .invite : .receive }
     }
 
     private var boundChatBody: some View {
@@ -185,7 +178,8 @@ struct ChatView: View {
             Divider()
 
             if !store.isBound {
-                Text("历史记录 · 只读。请在配对页建立新连接。").font(.callout).padding()
+                Text("历史记录仅供查看。").font(.callout)
+                Button("重新配对") { pairing = .resume }.padding()
             } else { composer }
         }
     }

@@ -46,9 +46,17 @@ def main():
         mac = None
         ios = None
         try:
-            ios = subprocess.Popen(["xcodebuild","test","-scheme","AURUMIV","-destination","id="+device["udid"],
+            # The macOS Python launcher may export a host SDKROOT. Limit the
+            # simulator SDK to this process so the Mac peer keeps its native SDK.
+            sim_sdk = subprocess.check_output(
+                ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], text=True
+            ).strip()
+            ios = subprocess.Popen(["xcodebuild","test","-sdk",sim_sdk,"-scheme","AURUMIV","-destination","id="+device["udid"],
                 "-parallel-testing-enabled","NO","-derivedDataPath",str(Path(tmp)/"Derived"),"-jobs","3",
-                "-disableAutomaticPackageResolution","-quiet"],cwd=ROOT/"native/ios/AURUMIV",env=env)
+                # The XCTest product has no App Intents or associated metadata.
+                "-disableAutomaticPackageResolution","EXTRACT_APP_INTENTS_METADATA=NO",
+                "SWIFT_TREAT_WARNINGS_AS_ERRORS=YES","GCC_TREAT_WARNINGS_AS_ERRORS=YES","-quiet"],
+                cwd=ROOT/"native/ios/AURUMIV",env=dict(env, SDKROOT=sim_sdk))
             for _ in range(310):
                 if ready.wait(1) or ios.poll() is not None:
                     break

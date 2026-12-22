@@ -137,9 +137,9 @@ extension AurumAppStore {
             productModeOverride: mode
         )
         let probe = probeCrossModeIsolation()
-        showBannerInternal(probe.ok
-            ? "已进入 \(mode.enTitle) · \(probe.detail)"
-            : "模式已切换但隔离探测异常：\(probe.detail)")
+        if !probe.ok {
+            showBannerInternal(aurumText(language, "空间隔离检查异常，请先暂停使用并查看高级诊断。", "Space isolation check failed. Pause and review diagnostics."))
+        }
     }
 
     public func returnToModeChooser() {
@@ -150,7 +150,7 @@ extension AurumAppStore {
         isBooting = false
         UserDefaults.standard.removeObject(forKey: Self.productModeDefaultsKey)
         persistProductModePrefs()
-        showBannerInternal("已返回模式选择 · VITA/OPERA 会话已卸载")
+        showBannerInternal(aurumText(language,"已关闭当前空间","Space closed"))
     }
 
     public func enterDefaultProductMode() async {

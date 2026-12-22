@@ -47,7 +47,7 @@ struct AURUMIVApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("AURUM") {
-                Button(aurumText(store.language, "模式选择（私人 / 专业）", "Choose mode (VITA / OPERA)")) { store.returnToModeChooser() }
+                Button(aurumText(store.language, "切换空间", "Switch space")) { store.returnToModeChooser() }
                     .keyboardShortcut("0", modifiers: .command)
                 Divider()
                 if store.productMode == .opera {

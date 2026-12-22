@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -63,12 +64,26 @@ def main():
         env = dict(os.environ, AURUM_STRESS=str(folder), AURUM_STRESS_SEED=secrets.token_hex(16),
                    AURUM_TEST_RELAY='http://127.0.0.1:%d' % server.server_address[1])
         try:
+            # Recent SwiftPM no longer includes the terminating signal in test output.
+            # Run the disposable crash fixture directly so we can check the actual signal.
+            package = ROOT / "native/macos/AURUMIV"
+            locate = subprocess.run(["xcrun","--find","xctest"],capture_output=True,text=True)
+            direct = locate.returncode == 0 and "AURUM_XCTEST_SOURCE" not in env
+            if direct:
+                subprocess.run(["swift","build","--build-tests","-j","4"],cwd=package,check=True)
+                output = Path(subprocess.check_output(["swift","build","--show-bin-path"],cwd=package,text=True).strip())
+                tests = list(output.glob("AURUMIV*Tests.xctest"))
+                if len(tests) != 1:
+                    raise RuntimeError("Expected one XCTest bundle")
             for phase in ('crash', 'resume'):
-                result = subprocess.run([sys.executable, str(ROOT/'scripts/mac_tests.py'), 'ReliabilityTests'],
-                                        env=dict(env, AURUM_PHASE=phase), capture_output=True, text=True)
+                cmd = [sys.executable, str(ROOT/'scripts/mac_tests.py'), 'ReliabilityTests']
+                if phase == 'crash' and direct:
+                    cmd = [locate.stdout.strip(), "-XCTest", "AURUMIVTests.ReliabilityTests/testRecoveryAndLoad", str(tests[0])]
+                result = subprocess.run(cmd, cwd=package, env=dict(env,AURUM_PHASE=phase), capture_output=True,text=True)
                 log = result.stdout + result.stderr
                 if phase == 'crash':
-                    if not result.returncode or 'SIGKILL' not in log or not (folder/'queued').exists():
+                    killed = result.returncode == -signal.SIGKILL if direct else result.returncode != 0 and 'SIGKILL' in log
+                    if not killed or not (folder/'queued').exists() or "error:" in log:
                         raise RuntimeError(log[-2500:])
                     print('PASS forced termination after durable enqueue', flush=True)
                     if len(sys.argv) > 1:

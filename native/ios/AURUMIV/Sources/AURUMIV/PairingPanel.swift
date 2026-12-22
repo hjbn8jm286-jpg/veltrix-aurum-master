@@ -1,3 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 import SwiftUI
 import Foundation
 import CoreImage
@@ -101,9 +106,45 @@ struct PairingCard {
     }
 }
 
-struct PairingPanel: View {
+public enum PairingEntry: String, Identifiable {
+    case invite, receive, resume
+    public var id:String { rawValue }
+}
+
+public struct ConnectionShortcut:View {
     @ObservedObject var relay:AurumZeroPythonRelay
-    @Binding var address:String
+    @State private var entry:PairingEntry?
+    private let pendingOnly:Bool
+    private let english:Bool
+    public init(relay:AurumZeroPythonRelay, pendingOnly:Bool = false, english:Bool = false) {
+        self.relay=relay; self.pendingOnly=pendingOnly; self.english=english
+    }
+    public var body:some View {
+        let phase = relay.introduction
+        let waiting = phase == .returnCode
+        let done = phase == .finished
+        if entry != nil || !pendingOnly || (!done && phase != .start) {
+            Button { entry = .resume } label: {
+                Label(phase == .start ? (english ? "Pair with someone" : "邀请或接受配对") :
+                        waiting ? (english ? "Send your reply code" : "把回复码交给对方") :
+                        done ? (english ? "Review your safety number" : "查看安全码与回复码") :
+                        (english ? "Compare safety numbers" : "一起核对安全码"),
+                      systemImage:waiting ? "arrowshape.turn.up.left" : "checkmark.shield")
+                    .padding(.vertical,6)
+            }.accessibilityIdentifier("pair.resume")
+                .sheet(item:$entry) { item in
+                    ConnectionSheet(relay:relay,entry:item,english:english)
+                }
+        }
+    }
+}
+
+public struct ConnectionSheet:View {
+    @ObservedObject var relay:AurumZeroPythonRelay
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var step:IntroductionStep
+    @State private var previous:IntroductionStep = .receive
     @State private var share = ""
     @State private var legacy = ""
     @State private var qr:CGImage?
@@ -114,155 +155,370 @@ struct PairingPanel: View {
     @State private var includeHost = false
     @State private var useHost = false
     @State private var generation = UUID()
+    @State private var openedFor = ""
+    @State private var number = ""
+    @State private var readBack = false
+    @State private var address = ""
+    @State private var shareUntil = Date.distantPast
+    @State private var importing = false
+    @AccessibilityFocusState private var headingFocused:Bool
+    @FocusState private var editing:Bool
+    let english:Bool
     #if os(iOS)
     @State private var photo:PhotosPickerItem?
     #endif
 
-    var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            if let safety = relay.safety {
-                Label("已绑定 · 请通过可信渠道核对安全码",systemImage:"checkmark.shield").font(.headline)
-                Text(safety).monospaced().textSelection(.enabled)
-                if relay.awaitingHandshake {
-                    Text("正在等待加密会话。双方需连接同一中继。旧版配对请由生成回复码的一方先发消息。").font(.callout)
+    @MainActor public init(relay:AurumZeroPythonRelay,entry:PairingEntry,english:Bool) {
+        self.relay=relay; self.english=english
+        let current=relay.introduction
+        let initial:IntroductionStep
+        if current != .start { initial = current == .finished ? .compare : current }
+        else { initial = entry == .invite ? .invite : entry == .receive ? .receive : .start }
+        _step=State(initialValue:initial)
+    }
+    private func tr(_ zh:String,_ en:String)->String { english ? en : zh }
+    private var accent:Color {
+        scheme == .dark ? Color(red:0.91,green:0.80,blue:0.61) : Color(red:0.40,green:0.27,blue:0.09)
+    }
+    private var title:String {
+        switch step {
+        case .start: return tr("开始配对","Get started")
+        case .invite: return tr("把邀请交给对方","Share your invitation")
+        case .receive: return tr("收到配对码了吗？","Enter a pairing code")
+        case .reply: return tr("输入对方的回复码","Enter their reply")
+        case .confirm: return tr("确认是你认识的人","Check who’s here")
+        case .returnCode: return tr("把回复码发回去","Send your reply")
+        case .compare: return tr("一起核对安全码","Compare safety numbers")
+        case .finished: return tr("已在本机确认一致","Confirmed on this device")
+        }
+    }
+    public var body:some View {
+        VStack(spacing:0) {
+            HStack {
+                if [.invite,.receive,.reply,.confirm].contains(step) {
+                    Button { back() } label: { Label(tr("上一步","Back"),systemImage:"chevron.left").padding(.vertical,8) }
+                        .accessibilityIdentifier("pair.back")
+                }
+                Spacer()
+                Button(tr("关闭","Close")) { dismiss() }.padding(.vertical,8)
+                    .keyboardShortcut(.cancelAction).accessibilityIdentifier("pair.close")
+            }.buttonStyle(.plain).padding(.horizontal,22).padding(.vertical,8)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment:.leading,spacing:18) {
+                        HStack(spacing:6) {
+                            ForEach(1...3,id:\.self) { i in
+                                Capsule().fill(i <= step.position ? accent : accent.opacity(0.20)).frame(width:30,height:3)
+                            }
+                            Text("\(step.position) / 3").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }.accessibilityElement(children:.ignore)
+                         .accessibilityLabel(tr("第 \(step.position) 步，共三步","Step \(step.position) of 3")).id("top")
+                        Text(title).font(.system(.title,design:.serif).weight(.medium))
+                            .accessibilityAddTraits(.isHeader).accessibilityFocused($headingFocused)
+                        content
+                        if !hint.isEmpty {
+                            Label(hint,systemImage:"info.circle").font(.callout)
+                                .fixedSize(horizontal:false, vertical:true).accessibilityIdentifier("pair.notice")
+                        }
+                    }.lineSpacing(3).frame(maxWidth:450,alignment:.leading).padding(.horizontal,24)
+                        .padding(.bottom,30).frame(maxWidth:.infinity)
+                }.onChange(of:step) { _ in
+                    proxy.scrollTo("top",anchor:.top)
+                    headingFocused=true
+                    editing=false
+                    hint=""
+                    readBack=false
                 }
             }
-            if relay.safety == nil {
-                Text("建立私人连接").font(.headline)
-                Text("分享邀请，收到回复后导入。若已收到对方邀请，请直接导入，再将回复分享给对方。").font(.callout)
-                importPanel
-            }
-            DisclosureGroup(relay.safety == nil ? "我的邀请" : "分享回复码") {
-                VStack(alignment:.leading,spacing:10) {
-                    if relay.baseURL.hasPrefix("https://") {
-                        Toggle("附上当前中继地址",isOn:$includeHost).onChange(of:includeHost) { _ in generate() }
-                    }
-                    if let qr {
-                        Image(decorative:qr,scale:1).interpolation(.none).resizable().scaledToFit()
-                            .frame(maxWidth:320).frame(maxWidth:.infinity)
-                    }
-                    if !share.isEmpty {
-                        HStack {
-                            ShareLink(item:share) { Label("分享配对码",systemImage:"square.and.arrow.up") }
-                            Button("重新生成") { generate() }
-                        }
-                        Text("包含公开身份信息，请仅分享给对方。新版在生成后 15 分钟内接受，仍需核对安全码。").font(.caption)
-                        DisclosureGroup("复制文字或使用旧版") {
-                            Text(share).font(.caption.monospaced()).textSelection(.enabled)
-                            Text("兼容旧版的公开码（无过期时间）").font(.caption.bold())
-                            Text(legacy).font(.caption.monospaced()).textSelection(.enabled)
-                        }
-                    }
-                }.padding(.top,8)
-            }
-            if !hint.isEmpty { Text(hint).font(.callout).foregroundStyle(.secondary) }
         }
-        .onAppear { generate() }
-        .onChange(of:relay.baseURL) { _ in includeHost = false; generate() }
-        .onChange(of:relay.safety) { _ in raw = ""; preview = nil; generate() }
-        .onDisappear { generation = UUID() }
+        .background(WelcomeBackdrop()).tint(accent)
+        #if os(macOS)
+        .frame(width:520,height:558)
+        #endif
+        .onAppear {
+            openedFor=relay.authVid; number=relay.safety ?? ""; address=relay.baseURL
+            if step == .invite || step == .returnCode { generate() }
+        }
+        .onChange(of:relay.baseURL) { _ in
+            if step == .invite || step == .returnCode { includeHost=false;generate() }
+        }
+        .onChange(of:relay.authVid) { id in if id != openedFor { dismiss() } }
+        .onChange(of:relay.safety) { code in
+            if (code ?? "") != number { dismiss() }
+        }
+        .onDisappear { generation=UUID() }
     }
 
-    private var importPanel: some View {
-        VStack(alignment:.leading,spacing:10) {
-            TextField("粘贴邀请或回复码",text:$raw,axis:.vertical)
-                .lineLimit(1...3).textFieldStyle(.roundedBorder)
-                .onChange(of:raw) { _ in preview = nil; useHost = false }
-            HStack {
-                Button("预览") { inspect(raw) }.disabled(raw.isEmpty)
-                Button("导入二维码图片") { filePicker = true }
-                #if os(iOS)
-                PhotosPicker("从照片选择",selection:$photo,matching:.images)
-                    .onChange(of:photo) { item in
-                        guard let item else { return }
-                        Task {
-                            defer { photo = nil }
-                            if let bytes = try? await item.loadTransferable(type:Data.self) {
-                                decode { bytes }
-                            } else { hint = "无法读取图片，请改用文字码。" }
-                        }
+    @ViewBuilder private var content:some View {
+        switch step {
+        case .start:
+            Text(tr("选择一个人，建立你们的私人空间。","Choose one person to share your private space."))
+            Button(tr("邀请对方","Invite someone")) { step = .invite; generate() }.buttonStyle(AurumPrimary())
+            Button(tr("我收到配对码了","I have a code")) { step = .receive }.padding(.vertical,8)
+        case .invite,.returnCode:
+            outgoing
+        case .receive,.reply:
+            importPanel
+        case .confirm:
+            if let card=preview {
+                Label(card.name.isEmpty ? tr("对方","Other person") : card.name,systemImage:"person.crop.circle")
+                    .font(.title3.weight(.semibold))
+                Text(card.reply ? tr("收到对方的回复。确认后，请一起核对安全码。","This is a reply. Compare numbers after confirming.") :
+                     tr("接受邀请后，你需要将回复码交给对方。","After accepting, you will send a reply code back."))
+                Text(tr("显示名称可以重复，请通过可信渠道确认邀请来自本人。","Names can be copied. Check the sender through a trusted channel."))
+                    .foregroundStyle(.secondary)
+                DisclosureGroup(tr("查看对方的通信标识","View public identifier")) {
+                    Text(card.identity).font(.caption.monospaced()).textSelection(.enabled)
+                }
+                if !card.modern {
+                    Text(tr("旧版配对码没有有效期，请确认来源。","This older code has no expiry. Check its origin."))
+                }
+                if let endpoint=card.endpoint, endpoint != relay.baseURL {
+                    Text(endpoint).font(.callout.monospaced())
+                    Toggle(tr("信任此消息服务并向它登记公开身份和设备标识","Trust this service and register my public identity and device ID"),isOn:$useHost)
+                }
+                Text(tr("默认沿用本机保存的消息服务。","Your saved message service is used by default.")).font(.callout)
+                Button(card.reply ? tr("确认配对","Confirm pairing") : tr("接受并生成回复码","Accept and create a reply")) { bind(card) }
+                    .buttonStyle(AurumPrimary()).accessibilityIdentifier("pair.confirm")
+            }
+        case .compare:
+            comparison
+        case .finished:
+            Label(tr("你已确认两台设备显示相同的安全码。","You confirmed that both devices show the same number."),systemImage:"checkmark.circle")
+            if relay.baseURL.isEmpty {
+                Text(tr("还没有连接消息服务。两个人需要使用同一可信服务才能收发消息。","Both people need the same trusted service to exchange messages."))
+                TextField(tr("消息服务的 HTTPS 地址","Service HTTPS address"),text:$address).textFieldStyle(.roundedBorder)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    #endif
+                Text(tr("连接时会向该服务登记公开身份和设备标识。","Connecting registers your public identity and device ID with this service.")).font(.callout)
+                Button(tr("保存并连接","Save and connect")) {
+                    guard address.hasPrefix("https://"),AurumZeroPythonRelay.normalized(address) != nil else {
+                        hint=tr("请填写可信的 HTTPS 根地址。","Enter a trusted HTTPS origin.");return
                     }
-                #endif
-            }
-            .fileImporter(isPresented:$filePicker,allowedContentTypes:[.image]) { result in
-                guard let url = try? result.get() else { return }
-                decode {
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    let handle = try FileHandle(forReadingFrom:url)
-                    defer { try? handle.close() }
-                    return try handle.read(upToCount:12*1024*1024+1) ?? Data()
+                    relay.configure(address)
+                    hint=""
+                }
+            } else {
+                Text(relay.status)
+                if relay.awaitingHandshake {
+                    Text(tr("正在等待对方连接。使用旧配对码时，请生成回复码的一方先发消息。","Waiting for the other device. For older codes the responder sends first."))
                 }
             }
-            if let card = preview {
-                Text(card.reply ? "回复 · \(card.name)" : "邀请 · \(card.name)").bold()
-                Text(card.identity).font(.caption.monospaced()).textSelection(.enabled)
-                if let endpoint = card.endpoint, endpoint != relay.baseURL {
-                    Text(endpoint).font(.caption.monospaced())
-                    Toggle("信任并使用这个中继，向其登记公开身份和设备标识",isOn:$useHost)
+            Button(tr("完成","Done")) { dismiss() }.buttonStyle(AurumPrimary()).accessibilityIdentifier("pair.done")
+        }
+    }
+    private var outgoing:some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text(step == .invite ?
+                 tr("私下把配对码发给对方，等对方接受后，在这里输入回复码。","Send your code privately. When they accept, enter their reply here.") :
+                 tr("对方导入回复码后，你们会看到同一组安全码。","Once they import your reply you can compare safety numbers."))
+            if relay.baseURL.hasPrefix("https://") {
+                Toggle(tr("附上当前消息服务地址","Include the message service address"),isOn:$includeHost)
+                    .onChange(of:includeHost) { _ in generate() }
+            }
+            if !share.isEmpty {
+                TimelineView(.periodic(from:.now,by:1)) { clock in
+                    if clock.date < shareUntil {
+                        VStack(alignment:.leading,spacing:12) {
+                            if let qr {
+                                Image(decorative:qr,scale:1).interpolation(.none).resizable().scaledToFit()
+                                    .frame(width:174,height:174).frame(maxWidth:.infinity)
+                                    .accessibilityHidden(true)
+                            }
+                            HStack {
+                                ShareLink(item:share) { Label(tr("分享","Share"),systemImage:"square.and.arrow.up") }
+                                Button { copyCode() } label:{ Label(tr("复制配对码","Copy code"),systemImage:"doc.on.doc") }
+                                    .accessibilityIdentifier("pair.copy")
+                            }.buttonStyle(.bordered).controlSize(.large).frame(maxWidth:.infinity)
+                            HStack(spacing:4) {
+                                Text(tr("仅发给本人，有效至","Private code · valid until"))
+                                Text(shareUntil,style:.time)
+                            }.font(.callout).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(tr("此码已过期，请重新生成。","This code has expired. Create a new one."))
+                    }
                 }
-                Text("请核实对方身份。绑定后会使用已保存的中继。").font(.caption)
-                Button(card.reply ? "确认绑定" : "确认绑定并生成回复") { bind(card) }
-                    .buttonStyle(.borderedProminent)
+            }
+            if step == .invite {
+                Button(tr("输入回复码","Enter reply")) { step = .reply; raw="" }
+                    .buttonStyle(AurumPrimary()).accessibilityIdentifier("pair.enterReply")
+            } else {
+                Button(tr("已发回，去核对安全码","I sent it · compare numbers")) {
+                    relay.rememberIntroduction(.compare,matching:number)
+                    step = .compare
+                }.buttonStyle(AurumPrimary()).accessibilityIdentifier("pair.sent")
+            }
+            Button(tr("重新生成配对码","Create a fresh code")) { generate() }.padding(.vertical,4)
+            if !legacy.isEmpty {
+                DisclosureGroup(tr("使用旧版客户端","Using an earlier version")) {
+                    Text(tr("旧版公开码没有有效期。仅私下发给对方。","This older public code has no expiry. Only share it privately.")).font(.callout)
+                    Text(legacy).font(.caption.monospaced()).textSelection(.enabled)
+                }
             }
         }
+    }
+
+    static func grouped(_ number:String) -> String {
+        guard number.count == 60, number.allSatisfy({ $0.isNumber }) else { return number }
+        let digits=Array(number)
+        return stride(from:0,to:60,by:5).map { String(digits[$0..<($0+5)]) }.joined(separator:" ")
+    }
+
+    private var comparison:some View {
+        VStack(alignment:.leading,spacing:16) {
+            Text(tr("请当面或通过可信的通话逐组核对。两边全部一致，才勾选确认。","Compare every group in person or over a trusted call. Confirm only if both numbers match."))
+            if !number.isEmpty {
+                Text(Self.grouped(number)).font(.system(.title3,design:.monospaced).weight(.medium))
+                    .textSelection(.enabled).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal:false,vertical:true).padding(16).frame(maxWidth:.infinity)
+                    .background(accent.opacity(0.09),in:RoundedRectangle(cornerRadius:14))
+                    .accessibilityIdentifier("pair.number")
+                Toggle(tr("我已和对方核对，全部一致","We compared every group and they match"),isOn:$readBack)
+                    .accessibilityIdentifier("pair.match")
+                Button(tr("确认一致","Confirm match")) {
+                    guard readBack, number == relay.safety, !number.isEmpty, openedFor == relay.authVid else { return }
+                    relay.rememberIntroduction(.finished,matching:number)
+                    step = .finished
+                }.buttonStyle(AurumPrimary()).disabled(!readBack).opacity(readBack ? 1 : 0.55)
+                    .accessibilityIdentifier("pair.verify")
+            }
+            Button(tr("数字不一致或无法核对","Numbers differ or are unavailable")) {
+                readBack=false
+                relay.rememberIntroduction(.compare,matching:number)
+                hint=tr("请停止发送消息，重新确认对方身份和配对码。不要确认不一致的数字。","Stop sending messages. Recheck the sender and code. Never confirm a mismatch.")
+            }
+            Button(tr("对方还需要回复码","Share the reply again")) { step = .returnCode;generate() }
+        }
+    }
+
+    private var importPanel:some View {
+        VStack(alignment:.leading,spacing:16) {
+            Text(tr("粘贴文字，或导入一张配对二维码图片。预览后再决定是否接受。","Paste text or import a QR image. Preview before accepting."))
+            TextField(tr("粘贴配对码","Paste code"),text:$raw)
+                .textFieldStyle(.roundedBorder).controlSize(.large).focused($editing)
+                .onSubmit { if !importing { inspect(raw) } }
+                .accessibilityIdentifier("pair.code")
+                .onChange(of:raw) { _ in generation=UUID();importing=false;hint="";preview=nil;useHost=false }
+                #if os(iOS)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                #endif
+            Button(tr("查看配对信息","Preview pairing")) { inspect(raw) }
+                .buttonStyle(AurumPrimary()).disabled(importing)
+                .accessibilityIdentifier("pair.preview")
+            Button { filePicker=true } label:{ Label(tr("从文件导入二维码","Import QR image"),systemImage:"folder") }
+            #if os(iOS)
+            PhotosPicker(selection:$photo,matching:.images) { Label(tr("从相册选择","Choose photo"),systemImage:"photo") }
+                .onChange(of:photo) { item in
+                    guard let item else { return }
+                    let token=generation
+                    Task {
+                        let bytes=try? await item.loadTransferable(type:Data.self)
+                        guard token == generation, photo == item else { return }
+                        photo=nil
+                        if let bytes { decode { bytes } }
+                        else { hint=tr("无法读取图片，请粘贴文字。","Couldn’t read this image. Paste the code instead.") }
+                    }
+                }
+            #endif
+            if importing { ProgressView() }
+        }.fileImporter(isPresented:$filePicker,allowedContentTypes:[.image]) { result in
+            guard let url = try? result.get() else { return }
+            decode {
+                let scoped=url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let handle=try FileHandle(forReadingFrom:url)
+                defer { try? handle.close() }
+                return try handle.read(upToCount:12*1024*1024+1) ?? Data()
+            }
+        }
+    }
+
+    private func back() {
+        generation=UUID();importing=false;preview=nil;useHost=false
+        switch step {
+        case .confirm: step=previous
+        case .reply: step = .invite;generate()
+        default: step = .start; raw="";share="";qr=nil
+        }
+    }
+
+    private func copyCode() {
+        guard !share.isEmpty, Date() < shareUntil, openedFor == relay.authVid else { return }
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        guard NSPasteboard.general.setString(share,forType:.string) else {
+            hint=tr("无法复制，请改用分享。","Copy failed. Try Share.");return
+        }
+        #else
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier:share]],options:[.expirationDate:shareUntil])
+        #endif
+        hint=tr("配对码已复制，请只发给对方。","Copied. Only send it to the other person.")
     }
 
     private func generate() {
-        generation = UUID()
-        let id = generation
-        qr = nil
-        share = ""
-        legacy = ""
+        generation=UUID()
+        let id=generation
+        qr=nil;share="";legacy="";hint=""
         do {
-            legacy = try relay.pairingCode()
-            share = try PairingCard.encode(legacy,endpoint:includeHost ? relay.baseURL : nil)
-            let code = share
+            let now=Date()
+            guard openedFor == relay.authVid else { throw URLError(.cancelled) }
+            legacy=try relay.pairingCode()
+            share=try PairingCard.encode(legacy,endpoint:includeHost ? relay.baseURL : nil,now:now)
+            shareUntil=Date(timeIntervalSince1970:floor(now.timeIntervalSince1970)+900)
+            let code=share
             Task {
-                let image = await Task.detached { PairingCard.qr(code) }.value
-                if id == generation { qr = image }
+                let image=await Task.detached { PairingCard.qr(code) }.value
+                if id == generation { qr=image }
             }
-        } catch { hint = "无法生成配对码，请确认私人空间已解锁。" }
+        } catch { hint=tr("请先解锁私人空间，再重新生成。","Unlock your private space, then try again.") }
     }
 
     private func decode(_ read:@escaping @Sendable () throws -> Data) {
-        let id = generation
-        preview = nil
-        useHost = false
+        generation=UUID()
+        let id=generation
+        importing=true
         Task {
-            let result = await Task.detached { try? PairingCard.readImage(read()) }.value
+            let result=await Task.detached { try? PairingCard.readImage(read()) }.value
             guard id == generation else { return }
-            if let result { inspect(result) } else { hint = "请选取仅含一张 AURUM 配对码的清晰图片。" }
+            importing=false
+            if let result { inspect(result) }
+            else { hint=tr("请选择只含一个清晰配对码的图片。","Choose a clear image with just one pairing code.") }
         }
     }
 
     private func inspect(_ text:String) {
-        do {
-            preview = try PairingCard(text,own:relay.authVid)
-            hint = ""
-        } catch {
-            preview = nil
-            hint = "无法识别、已过期或不是给此设备的配对码，请重新获取。"
-        }
-        useHost = false
-    }
-
-    private func bind(_ card:PairingCard) {
-        guard card.expires.map({ $0 > Date() }) ?? true else {
-            preview = nil
-            hint = "配对码已过期，请重新获取。"
+        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+            hint=tr("请先粘贴配对码，或选择一张二维码图片。","Paste a code or choose a QR image.")
+            editing=true
             return
         }
         do {
-            try relay.pair(card.bundle, bootstrap:card.modern && !card.reply)
-            if useHost, let host = card.endpoint {
-                address = host
-                relay.configure(host)
+            let card=try PairingCard(text,own:relay.authVid)
+            guard step.accepts(reply:card.reply) else {
+                hint=tr("这是邀请。请对方接受你的邀请后，发回回复码。","This is an invitation. Ask them to send a reply instead.");return
             }
-            raw = ""
-            preview = nil
-            hint = card.reply ? "请核对安全码，等待会话建立。" : "请展开“分享回复码”，将回复交给对方。"
-            generate()
-        } catch { hint = "无法绑定，请核对配对码和当前身份。" }
+            preview=card;useHost=false;previous=step;step = .confirm
+        } catch let error as URLError where error.code == .timedOut {
+            hint=tr("配对码已过期，请对方重新生成。","Code expired. Ask for a fresh code.")
+        } catch {
+            hint=tr("配对码无效或不属于这台设备。请检查是否复制完整。","This code is incomplete or belongs to another device.")
+        }
+    }
+
+    private func bind(_ card:PairingCard) {
+        guard openedFor == relay.authVid, relay.safety == nil else { dismiss();return }
+        guard card.expires.map({ $0 > Date() }) ?? true else {
+            hint=tr("配对码已过期，请返回并换一个新码。","Expired. Go back and enter a fresh code.");return
+        }
+        do {
+            try relay.pair(card.bundle,bootstrap:card.modern && !card.reply)
+            if useHost,let host=card.endpoint { relay.configure(host) }
+            raw="";preview=nil;number=relay.safety ?? ""
+            step=card.reply ? .compare : .returnCode
+            relay.rememberIntroduction(step,matching:number)
+            if !card.reply { generate() }
+        } catch { hint=tr("无法配对，请检查配对码和当前身份后重试。","Couldn’t pair. Check the code and your identity, then retry.") }
     }
 }

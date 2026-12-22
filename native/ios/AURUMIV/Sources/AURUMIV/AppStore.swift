@@ -162,7 +162,7 @@ public final class AppStore: ObservableObject {
     private var displayName: String
     private var passphraseOverride: String?
 
-    public init(dataDirectory: URL? = nil, passphraseOverride: String? = nil, displayName: String = "iPhone Owner") {
+    public init(dataDirectory: URL? = nil, passphraseOverride: String? = nil, displayName: String = "AURUM") {
         self.dataRoot = dataDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("AURUMIV-Core", isDirectory: true)
         try? FileManager.default.createDirectory(at: self.dataRoot, withIntermediateDirectories: true)

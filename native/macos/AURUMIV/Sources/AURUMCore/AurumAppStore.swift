@@ -791,11 +791,11 @@ public final class AurumAppStore: ObservableObject {
                 let exp = try await bridge.invoke(op: "memory.export")
                 let data = try JSONSerialization.data(withJSONObject: exp, options: [.prettyPrinted, .sortedKeys])
                 try data.write(to: url, options: .atomic)
-                showBanner(aurumText(language, "个人数据已由核心直接导出（无脚本、不受一年限制）：\(url.lastPathComponent)", "Personal data exported by the core (no script, not limited to one year): \(url.lastPathComponent)"))
+                showBanner(aurumText(language, "个人数据已导出：\(url.lastPathComponent)", "Personal data exported: \(url.lastPathComponent)"))
                 return
             }
             _ = try await coreInvoke(method: "memory.export_personal", params: ["output_path": url.path])
-            showBanner("个人数据已导出（永不受一年纪念书限制）：\(url.lastPathComponent)")
+            showBanner("个人数据已导出：\(url.lastPathComponent)")
         } catch {
             errorMessage = error.localizedDescription
         }

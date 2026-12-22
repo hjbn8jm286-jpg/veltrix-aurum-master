@@ -45,7 +45,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
     typealias Object = [String: Any]
     typealias Engine = (String, Object) throws -> Object
     @Published public private(set) var baseURL = ""
-    @Published public private(set) var status = "未配置中继"
+    @Published public private(set) var status = "设置消息连接"
     @Published public private(set) var registered = false
     @Published public private(set) var busy = false
     @Published private(set) var summary = DeliverySummary()
@@ -53,7 +53,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
     var canRetry: Bool { !busy && !baseURL.isEmpty && !disconnected && !suspended }
     var queueHint: String {
         if pending == 0 { return "本机没有待发项。对方是否收到，请查看消息状态。" }
-        if baseURL.isEmpty { return "待发内容已保存在本机。请先设置中继地址。" }
+        if baseURL.isEmpty { return "待发内容已保存在本机。请先设置消息服务地址。" }
         if paused { return "投递已暂停。请检查配对和中继设置，再点重试。" }
         if disconnected { return "当前离线。恢复网络后，应用会在前台自动补发。" }
         if busy { return "正在同步。已确认的项目会从队列移除。" }
@@ -150,6 +150,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
     }
 
     func stop() {
+        introduction = .start
         mirror.stop()
         resetTransport()
         awaitingHandshake = false
@@ -176,7 +177,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
         summary = DeliverySummary()
         baseURL = ""
         failures = 0
-        status = "未配置中继"
+        status = "设置消息连接"
     }
 
     func attach(root: URL? = nil, endpoint: String?, engine: @escaping Engine, refresh: @escaping () -> Void) throws {
@@ -194,6 +195,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
         #endif
         cache = root?.appendingPathComponent("encrypted-parts",isDirectory:true)
         self.invoke = engine
+        introduction = restoredIntroduction()
         let state = try engine("delivery.status",[:])
         let link = state["binding"] as? Object
         awaitingHandshake = link?["session_ready"] as? Bool == false
@@ -226,7 +228,7 @@ public final class AurumZeroPythonRelay: ObservableObject {
         deviceToken = ""
         baseURL = Self.normalized(clean) ?? ""
         if save { UserDefaults.standard.set(baseURL,forKey:preferencesKey) }
-        status = baseURL.isEmpty ? "未配置中继" : "等待连接"
+        status = baseURL.isEmpty ? "设置消息连接" : "等待连接"
         if useSystemServices, !baseURL.isEmpty, !baseURL.hasPrefix("http://") {
             let current = generation
             let path = NWPathMonitor()
@@ -702,14 +704,14 @@ public final class AurumZeroPythonRelay: ObservableObject {
             failures = 0
             lastSuccess = Date()
             retryAt = nil
-            status = more ? "正在补发和同步" : (revisit == nil ? "中继已连接" : "有未能解密的消息，已保留")
+            status = more ? "正在补发和同步" : (revisit == nil ? "消息已连接" : "有未能解密的消息，已保留")
         } catch {
             guard current == generation, !Task.isCancelled, !disconnected else { return }
             let e = error as NSError
             if e.domain == "AURUM.Relay" && e.code == 429 {
                 failures = min(5, failures+1)
                 retryAt = Date(timeIntervalSinceNow:Double(Self.delay(failures)))
-                status = "中继繁忙，稍后自动重试"
+                status = "消息服务繁忙，稍后自动重试"
             } else if (e.domain == "AURUM.Relay" && (400..<500).contains(e.code) &&
                 ![408,425,429].contains(e.code)) || e.code == NSURLErrorUserAuthenticationRequired {
                 paused = true
@@ -1110,11 +1112,43 @@ public final class AurumZeroPythonRelay: ObservableObject {
             if bootstrap { args["bootstrap"] = true }
         }
         _ = try engine("binding.bind",args)
+        introduction = restoredIntroduction()
         awaitingHandshake = args["domain_id"] != nil
         refreshQueue()
         libraryRevision = UUID()
         refresh?()
         kick()
+    }
+
+    // Local navigation hint only. Never used by message delivery, trust or the cryptographic engine.
+    private var introductionKey: String? {
+        guard let invoke, !authDeviceId.isEmpty,
+              let pair = try? invoke("core.snapshot", [:])["binding"] as? Object,
+              let relationship = pair["relationship_id"] as? String, !relationship.isEmpty,
+              let number = pair["safety_number"] as? String, !number.isEmpty else { return nil }
+        let key = [authDeviceId, relationship, number].joined(separator:"|")
+        return "Aurum.Intro." + Data(SHA256.hash(data:Data(key.utf8))).base64EncodedString()
+    }
+    @Published private(set) var introduction:IntroductionStep = .start
+    private func restoredIntroduction() -> IntroductionStep {
+        guard let key = introductionKey else { return safety == nil ? .start : .compare }
+        switch UserDefaults.standard.string(forKey:key) {
+        case "return": return .returnCode
+        case "done": return .finished
+        default: return .compare
+        }
+    }
+    func rememberIntroduction(_ step:IntroductionStep, matching number:String) {
+        guard !number.isEmpty, number == safety, let key = introductionKey else { return }
+        let value:String
+        switch step {
+        case .returnCode: value = "return"
+        case .compare: value = "compare"
+        case .finished: value = "done"
+        default: return
+        }
+        introduction = step
+        UserDefaults.standard.set(value,forKey:key)
     }
 
     var safety: String? {
@@ -1130,14 +1164,19 @@ public struct DeliveryBar: View {
     @State private var address = ""
 
     @State private var cancelFailed = false
-    public init(relay: AurumZeroPythonRelay) { self.relay = relay }
+    private let english:Bool
+    private let settingsOnly:Bool
+    public init(relay:AurumZeroPythonRelay,english:Bool=false,settingsOnly:Bool=false) {
+        self.relay=relay;self.english=english;self.settingsOnly=settingsOnly
+    }
     public var body: some View {
         HStack {
             Button { address = relay.baseURL; settings = true } label: {
-                Label(relay.status, systemImage:"lock.shield")
+                Label(settingsOnly ? (english ? "Devices and message service" : "设备与消息连接") : relay.status, systemImage:"lock.shield")
             }
             Spacer()
-            if relay.awaitingHandshake { Text("等待会话建立") }
+            if !settingsOnly {
+            if relay.awaitingHandshake { Text("等待对方连接") }
             MediaShelfButton(relay:relay)
             if let transfer = relay.transfer { Text(transfer).monospacedDigit() }
             if relay.pending > 0 {
@@ -1146,9 +1185,10 @@ public struct DeliveryBar: View {
                         .monospacedDigit().fixedSize()
                 }.accessibilityHint("查看待发项目和重试状态")
             }
-            Button("重试") { relay.retry() }.disabled(!relay.canRetry)
+            if !relay.baseURL.isEmpty && !relay.registered { Button("重试") { relay.retry() }.disabled(!relay.canRetry) }
+            }
         }
-        .font(.caption).padding(.horizontal).padding(.vertical,6)
+        .font(settingsOnly ? .body : .caption).padding(.horizontal,settingsOnly ? 0 : 16).padding(.vertical,6)
         .sheet(isPresented:$showingQueue) {
             ScrollView {
                 VStack(alignment:.leading,spacing:18) {
@@ -1179,7 +1219,7 @@ public struct DeliveryBar: View {
                         }
                     }.alert("未能取消，请刷新投递状态",isPresented:$cancelFailed) { Button("好") {} }
                     if relay.baseURL.isEmpty {
-                        Text("返回聊天页，点左侧的连接状态即可设置中继。").font(.callout)
+                        Text("返回聊天页，点左侧的连接状态即可设置消息服务。").font(.callout)
                     } else {
                         Button("立即重试") { relay.retry() }
                             .buttonStyle(.borderedProminent).disabled(!relay.canRetry)
@@ -1194,14 +1234,13 @@ public struct DeliveryBar: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
                     HStack { Text("私人连接").font(.title2.bold()); Spacer(); Button("完成") { settings = false } }
-                    DeviceSyncPanel(sync:relay.mirror)
-                    Divider()
-                    PairingPanel(relay:relay, address:$address)
+                    ConnectionShortcut(relay:relay,english:english)
+                    DisclosureGroup("管理设备同步") { DeviceSyncPanel(sync:relay.mirror) }
                     Divider()
                     Text("连接与投递").font(.headline)
-                    Text("只填写你信任的中继。连接时会提交公开身份和设备标识。留空可断开，未发消息保存在加密库中。")
-                    TextField("https://中继地址",text:$address).textFieldStyle(.roundedBorder)
-                    Button("保存中继设置") { relay.configure(address) }
+                    Text("双方需使用同一消息服务。只填写你信任的地址，连接时会提交公开身份和设备标识。留空可断开，未发消息保存在加密库中。")
+                    TextField("https:// 消息服务地址",text:$address).textFieldStyle(.roundedBorder)
+                    Button("保存连接设置") { relay.configure(address) }
                     Text(relay.status).font(.caption)
                     if relay.fastDelivery && relay.registered {
                         Label("支持前台新消息唤醒", systemImage:"bolt.fill").font(.caption)

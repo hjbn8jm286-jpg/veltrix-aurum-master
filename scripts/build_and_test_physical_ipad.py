@@ -54,7 +54,7 @@ def get_lan_ip() -> str:
     raise RuntimeError("Could not determine Mac LAN IP")
 
 
-def build_and_sign_ipad_app(*, unsigned_output: Path | None = None, probe: bool = False) -> None:
+def build_and_sign_ipad_app(*, unsigned_output: Path | None = None, probe: bool = False, pairing_test: bool = False) -> None:
     release.verify()
     destination = APP_OUT if unsigned_output is None else unsigned_output
     print("[1/4] Compiling native ARM64 iPadOS binary (statically linked to Rust AurumCoreFFI ios-arm64)...")
@@ -79,6 +79,10 @@ struct AURUMIVPhysicalApp: App {
         encoding="utf-8",
     )
 
+    if pairing_test:
+        if probe or unsigned_output is None:
+            raise ValueError("Pairing test must have an independent app bundle")
+        main_swift.write_bytes((ROOT / "scripts/PairingAcceptance.swift").read_bytes())
     if probe:
         if unsigned_output is None:
             raise ValueError("Probe must have an independent bundle")
@@ -92,7 +96,7 @@ struct AURUMIVPhysicalApp: App {
 
     cmd = [
         "xcrun", "--sdk", "iphoneos", "swiftc",
-        "-O",
+        "-Onone" if pairing_test else "-O", "-warnings-as-errors",
         "-F", str(XC_DIR.parent / "LiveKitWebRTC.xcframework/ios-arm64"),
         "-framework","LiveKitWebRTC","-Xlinker","-rpath","-Xlinker","@executable_path/Frameworks",
         "-target", "arm64-apple-ios16.0",

@@ -8,11 +8,11 @@ enum AurumTheme {
     static let ink = Color(red: 0.11, green: 0.11, blue: 0.13)
 }
 
-/// Aligned with macOS 0.9.8-confluentia sync upgrade.
+/// Aligned with macOS 0.9.9-confluentia sync upgrade.
 public enum AurumIOSProductInfo {
-    public static let shortVersion = "0.9.8"
-    public static let buildNumber = "98"
-    public static let releaseName = "0.9.8-confluentia"
+    public static let shortVersion = "0.9.9"
+    public static let buildNumber = "99"
+    public static let releaseName = "0.9.9-confluentia"
     public static let codeName = "CONFLUENTIA"
 }
 
