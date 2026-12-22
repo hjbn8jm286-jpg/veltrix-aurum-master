@@ -65,6 +65,22 @@ final class AdaptiveCallTests: XCTestCase {
         XCTAssertEqual(count,240)
     }
 
+    func testStallAndProbeRecovery() {
+        var health = RTCRecovery()
+        let start = ContinuousClock.now
+        XCTAssertFalse(health.stall(at:start))
+        XCTAssertTrue(health.stall(at:start + .seconds(4)))
+        XCTAssertFalse(health.stall(at:start + .seconds(40)))
+        for id:UInt8 in [2,3,4,5,6,7,8,10,11] {
+            XCTAssertFalse(health.accept(id,rtt:.milliseconds(400),relayed:true))
+        }
+        XCTAssertFalse(health.accept(12,rtt:.milliseconds(1300),relayed:true))
+        for id:UInt8 in [252,253,254,255,0,1,2] {
+            XCTAssertFalse(health.accept(id,rtt:.milliseconds(400),relayed:true))
+        }
+        XCTAssertTrue(health.accept(3,rtt:.milliseconds(400),relayed:true))
+    }
+
     func testOpusVoiceBlocks() throws {
         let codec = try XCTUnwrap(CallOpus())
         XCTAssertNil(codec.encode(Data(count:2)))

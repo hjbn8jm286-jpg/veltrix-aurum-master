@@ -18,6 +18,32 @@ struct IceMessage: Codable {
     var attempt: Int? = nil
 }
 
+/// Count adjacent probe replies, including UInt8 rollover. Gaps restart the streak.
+struct RTCRecovery {
+    private var last: UInt8?
+    private var count = 0
+    private var previousStall: ContinuousClock.Instant?
+
+    mutating func stall(at now: ContinuousClock.Instant = .now) -> Bool {
+        defer { previousStall = now }
+        last = nil
+        count = 0
+        guard let previousStall else { return false }
+        return previousStall.duration(to: now) < .seconds(30)
+    }
+
+    mutating func accept(_ id: UInt8, rtt: Duration, relayed: Bool) -> Bool {
+        guard rtt < .milliseconds(relayed ? 950 : 650) else {
+            last = nil
+            count = 0
+            return false
+        }
+        count = last.map { $0 &+ 1 == id } == true ? count + 1 : 1
+        last = id
+        return count >= (relayed ? 8 : 4)
+    }
+}
+
 @MainActor final class RTCPath: NSObject, LKRTCPeerConnectionDelegate, LKRTCDataChannelDelegate {
     private static let factory: LKRTCPeerConnectionFactory = {
         LKRTCInitializeSSL()
@@ -44,7 +70,7 @@ struct IceMessage: Codable {
     private var connected = false
     private var lastReceive = ContinuousClock.now
     private var paused = false
-    private var healthyReplies = 0
+    private var health = RTCRecovery()
     private var lastReply = ContinuousClock.now
     private var pending = [UInt8:ContinuousClock.Instant]()
     private var sequence:UInt8 = 0
@@ -90,6 +116,7 @@ struct IceMessage: Codable {
         let config = LKRTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.tcpCandidatePolicy = .disabled
+        config.disableLinkLocalNetworks = true
         config.iceTransportPolicy = relayOnly ? .relay : .all
         let transports = attempt == 1 ? ["tcp"] : ["udp","tcp"]
         let urls = transports.map { "turn:"+grant.host+":3478?transport="+$0 }
@@ -131,6 +158,10 @@ struct IceMessage: Codable {
         }
         guard generation == attempt, let pc=peer else {return}
         if message.attempt != nil {peerSupportsRetry = true}
+        if message.kind == "degraded" {
+            if offerer && attempt == 0 && peerSupportsRetry { retry(grant) }
+            return
+        }
         if message.kind == "candidate",let index=message.index {
             let ice=LKRTCIceCandidate(sdp:message.value,sdpMLineIndex:index,sdpMid:message.mid)
             if descriptionSet {try? await pc.add(ice)}
@@ -168,11 +199,17 @@ struct IceMessage: Codable {
                 if self.available {
                     if self.lastReceive.duration(to:.now) > .seconds(4) { self.shutdownTransport();return }
                     // Keep probing while WSS carries media through transient stalls.
-                    let timeout:Duration = self.relayed ? .milliseconds(2450) : .milliseconds(1250)
+                    let timeout:Duration = self.relayed ? .milliseconds(1650) : .milliseconds(1150)
                     if !self.paused && self.lastReply.duration(to:.now) > timeout {
                         self.paused = true
-                        self.healthyReplies = 0
                         self.route?("WSS")
+                        if self.health.stall() && self.attempt == 0 && self.peerSupportsRetry {
+                            if self.offerer, let grant = self.grant {
+                                self.retry(grant)
+                                return
+                            }
+                            self.signal?(.init(kind:"degraded",value:"",attempt:self.attempt))
+                        }
                     }
                     self.sequence &+= 1
                     self.pending = self.pending.filter { $0.value.duration(to:.now) < .seconds(3) }
@@ -201,7 +238,7 @@ struct IceMessage: Codable {
     private func shutdownTransport() {
         descriptionSet = false
         paused = false
-        healthyReplies = 0
+        health = RTCRecovery()
         pending.removeAll()
         published = false
         pendingCandidates.removeAll()
@@ -229,15 +266,12 @@ struct IceMessage: Codable {
                 let id = bytes[1]
                 if bytes[0] == 0 {
                     _ = channel.sendData(LKRTCDataBuffer(data:Data([1,id]),isBinary:true))
-                } else if bytes[0] == 1, let start = self.pending.removeValue(forKey:id),
-                          start.duration(to:.now) < .milliseconds(self.relayed ? 1800 : 1100) {
-                    self.lastReply = .now
-                    if self.paused {
-                        self.healthyReplies += 1
-                        if self.healthyReplies >= (self.relayed ? 8 : 3) {
-                            self.paused = false
-                            self.update()
-                        }
+                } else if bytes[0] == 1, let start = self.pending.removeValue(forKey:id) {
+                    let rtt = start.duration(to:.now)
+                    if rtt < .milliseconds(self.relayed ? 1250 : 950) { self.lastReply = .now }
+                    if self.paused && self.health.accept(id,rtt:rtt,relayed:self.relayed) {
+                        self.paused = false
+                        self.update()
                     }
                 }
                 return
