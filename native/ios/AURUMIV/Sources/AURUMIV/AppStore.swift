@@ -183,6 +183,15 @@ public final class AppStore: ObservableObject {
                     self.enterProductMode(mode)
                 }
             }
+        } else if Self.hasBootstrapPairingEnvironment() {
+            self.productMode = .vita
+            self.needsModeChooser = false
+            Task { @MainActor in
+                if self.productMode == .vita && self.engine == nil &&
+                    (self.passphraseOverride != nil || UIApplication.shared.applicationState != .background) {
+                    self.enterProductMode(.vita)
+                }
+            }
         } else {
             self.needsModeChooser = true
             self.productMode = nil
@@ -264,15 +273,23 @@ public final class AppStore: ObservableObject {
             )
             engine = eng
             if mode == .vita {
-                try nativeRelay.attach(root:stateFile.deletingLastPathComponent(),endpoint:ProcessInfo.processInfo.environment["AURUM_RELAY_URL"],
+                let mailRelayEnv = ProcessInfo.processInfo.environment["AURUM_RELAY_URL"].flatMap {
+                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.lowercased().hasPrefix("wss://") ? nil : trimmed
+                }
+                try nativeRelay.attach(root:stateFile.deletingLastPathComponent(),endpoint:mailRelayEnv,
                     engine:{ op,args in try eng.invoke(op:op,args:args) },
                     refresh:{ [weak self] in try? self?.reloadFromRustCore() })
             }
             coreVersion = IOSRustEngine.abiVersion
             try reloadFromRustCore()
+            if mode == .vita {
+                bootstrapPairingFromEnvironmentIfNeeded()
+                CallWake.shared.restoreIfNeeded()
+            }
             if mode == .opera {
                 operaStore = OperaLocalStore(root: modeDir, sealPassphrase: pass)
-                operaEngine = OperaEngine(root: modeDir, sealPassphrase: pass)
+                operaEngine = try OperaEngine(root: modeDir, sealPassphrase: pass)
                 reloadOperaWorkspace()
                 selectedOperaTab = .work
                 operaSurfaceLine = operaEngine?.invoke("surface") ?? ""
@@ -283,7 +300,10 @@ public final class AppStore: ObservableObject {
             mergeCapsulesIntoLetters()
             lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            if mode == .opera {
+                returnToModeChooser()
+                lastError = "工作资料无法打开，请检查设备是否已解锁。原文件已保留。"
+            } else { lastError = error.localizedDescription }
         }
     }
 
@@ -754,6 +774,53 @@ public final class AppStore: ObservableObject {
         let res = try eng.invoke(op: "binding.bind", args: args)
         try reloadFromRustCore()
         return res
+    }
+
+    static func hasBootstrapPairingEnvironment(from env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        let selfPair = (env["AURUM_BOOTSTRAP_SELF_PAIR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let pairingCode = (env["AURUM_BOOTSTRAP_PAIRING_CODE"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return selfPair == "1" || !pairingCode.isEmpty
+    }
+
+    func bootstrapPairingFromEnvironmentIfNeeded(from env: [String: String] = ProcessInfo.processInfo.environment) {
+        guard !bound, engine != nil, Self.hasBootstrapPairingEnvironment(from: env) else { return }
+        let pairingCode = (env["AURUM_BOOTSTRAP_PAIRING_CODE"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let selfPair = (env["AURUM_BOOTSTRAP_SELF_PAIR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let peerBundle: [String: Any]
+            if !pairingCode.isEmpty {
+                let rawBundle: String
+                if pairingCode.hasPrefix("AURUMIV1:") {
+                    let card = try PairingCard(pairingCode, own: localVid)
+                    rawBundle = card.bundle
+                } else {
+                    rawBundle = pairingCode
+                }
+                guard let parsed = try JSONSerialization.jsonObject(with: Data(rawBundle.utf8)) as? [String: Any] else {
+                    throw URLError(.cannotParseResponse)
+                }
+                peerBundle = parsed
+            } else if selfPair == "1" {
+                let tempFile = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("aurum-bootstrap-peer-\(UUID().uuidString).enc")
+                defer { try? FileManager.default.removeItem(at: tempFile) }
+                let peer = try IOSRustEngine(
+                    stateFile: tempFile,
+                    passphrase: "AURUM-BOOTSTRAP-\(UUID().uuidString)",
+                    displayName: "AURUM Peer",
+                    deviceLabel: "Peer"
+                )
+                defer { peer.close() }
+                peerBundle = try peer.invoke(op: "identity.bundle")
+            } else {
+                return
+            }
+            _ = try bindWithPeerBundle(peerBundle)
+            NSLog("[AURUM-Bootstrap] auto-paired bound=%d hasRel=%d hasSafety=%d",
+                  bound ? 1 : 0, relationshipId.isEmpty ? 0 : 1, safetyNumber.isEmpty ? 0 : 1)
+        } catch {
+            NSLog("[AURUM-Bootstrap] auto-pair failed: %@", error.localizedDescription)
+        }
     }
 
     /// Encrypts message via real `vodozemac 0.12` Olm Double Ratchet in Rust and persists locally.

@@ -195,7 +195,7 @@ struct CallRouteHold {
         guard channel == nil, !media.active, !relationship.isEmpty, !safety.isEmpty,
               url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               token.count >= 32, token.count <= 128,
-              url.scheme == "wss" else {
+              url.scheme?.lowercased() == "wss" else {
             throw URLError(.badURL)
         }
         self.media = media
@@ -354,6 +354,7 @@ struct CallRouteHold {
         switch event {
         case "online":
             online = true; line = "通话服务在线"
+            NSLog("[AURUM-Call] relay online hasVoipToken=%d", voipToken.isEmpty ? 0 : 1)
             if !voipToken.isEmpty { registerPush(voipToken) }
             onConnected?()
         case "busy","unavailable":
@@ -515,19 +516,32 @@ public struct RelaySettings: View {
             Text(route.line).font(.callout)
             if route.current != nil { Text(route.mediaPath).font(.caption.monospaced()) }
             if !route.online && route.current == nil {
+                #if os(iOS)
+                TextField("wss:// 通话服务器",text:$address)
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onAppear { if address.isEmpty { address = CallWake.shared.savedRelayAddress } }
+                #else
                 TextField("wss:// 通话服务器",text:$address).textFieldStyle(.roundedBorder)
+                #endif
                 SecureField("本设备专用凭据",text:$credential).textFieldStyle(.roundedBorder)
+                if relationship.isEmpty || safety.isEmpty {
+                    Text("需先绑定对方，才可连接互联网通话。").font(.caption).foregroundColor(.orange)
+                }
                 Button("连接") {
                     do {
-                        guard let url = URL(string:address) else { throw URLError(.badURL) }
-                        try route.connect(url:url,token:credential,relationship:relationship,
+                        let cleanAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanCredential = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard let url = URL(string:cleanAddress) else { throw URLError(.badURL) }
+                        try route.connect(url:url,token:cleanCredential,relationship:relationship,
                                           safety:safety,media:.shared)
                         #if os(iOS)
-                        CallWake.shared.enable(url:url,token:credential,relation:relationship)
+                        CallWake.shared.enable(url:url,token:cleanCredential,relation:relationship)
                         #endif
                         credential = ""; failure = ""
                     } catch { failure = "请先绑定对方，检查 WSS 地址和设备凭据。" }
-                }.disabled(relationship.isEmpty || safety.isEmpty || credential.isEmpty)
+                }.disabled(relationship.isEmpty || safety.isEmpty || credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if !failure.isEmpty { Text(failure).foregroundColor(.orange) }
             } else if route.current == nil {
                 if route.incoming != nil {

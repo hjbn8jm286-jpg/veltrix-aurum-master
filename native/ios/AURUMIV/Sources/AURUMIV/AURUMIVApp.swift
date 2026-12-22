@@ -15,7 +15,10 @@ public struct AURUMIVRootScene: Scene {
                 .preferredColorScheme(store.colorScheme)
         }
         .onChange(of:phase) { next in
-            if next == .active { store.resumeVault() }
+            if next == .active {
+                store.resumeVault()
+                CallWake.shared.restoreIfNeeded()
+            }
             if next == .background { store.nativeRelay.enteredBackground() }
         }
         .backgroundTask(.appRefresh(AurumZeroPythonRelay.refreshID)) {

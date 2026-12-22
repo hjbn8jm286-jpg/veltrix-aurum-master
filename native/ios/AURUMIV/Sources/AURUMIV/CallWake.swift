@@ -14,9 +14,25 @@ import Security
     private var answered: UUID?
     private var timeout: Task<Void,Never>?
     private var lastRelation: String?
+    private var envBootstrapped = false
     private weak var store: AppStore?
     private let call = InternetCall.shared
     private struct Account:Codable { let url:URL; let token:String; let relation:String }
+    var savedRelayAddress: String { account()?.url.absoluteString ?? "" }
+    static func environmentBootstrap(from env: [String: String] = ProcessInfo.processInfo.environment) -> (url: URL, token: String)? {
+        let rawURL = (env["AURUM_CALL_RELAY_URL"] ?? env["AURUM_RELAY_URL"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawToken = (env["AURUM_CALL_RELAY_TOKEN"] ?? env["AURUM_RELAY_TOKEN"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawURL.isEmpty, !rawToken.isEmpty,
+              rawToken.count >= 32, rawToken.count <= 128,
+              let url = URL(string: rawURL),
+              url.scheme?.lowercased() == "wss",
+              url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+            return nil
+        }
+        return (url, rawToken)
+    }
     private var query: [String:Any] {
         [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"aurum.voip.device",
          kSecAttrAccount as String:Bundle.main.bundleIdentifier ?? "AURUM"]
@@ -49,9 +65,12 @@ import Security
             registry?.delegate = self
         }
         registry?.desiredPushTypes = [.voIP]
+        if let existing = registry?.pushToken(for: .voIP), !existing.isEmpty {
+            call.registerPush(existing.map { String(format:"%02x",$0) }.joined())
+        }
     }
     func enable(url:URL,token:String,relation:String) {
-        guard Self.enabled, url.scheme == "wss",
+        guard Self.enabled, url.scheme?.lowercased() == "wss",
               let data = try? JSONEncoder().encode(Account(url:url,token:token,relation:relation)) else { return }
         start()
         var attrs = query
@@ -77,11 +96,44 @@ import Security
             Task { await call.unregister() }
         }
         lastRelation = value.relationshipId
+        NSLog("[AURUM-CallWake] attach voip=%d bound=%d hasRel=%d hasSafety=%d hasEnv=%d online=%d",
+              Self.enabled ? 1 : 0, value.bound ? 1 : 0, value.relationshipId.isEmpty ? 0 : 1,
+              value.safetyNumber.isEmpty ? 0 : 1, Self.environmentBootstrap() != nil ? 1 : 0,
+              call.online ? 1 : 0)
+        applyEnvironmentBootstrapIfNeeded()
         restore()
+    }
+    func restoreIfNeeded() {
+        applyEnvironmentBootstrapIfNeeded()
+        restore()
+    }
+    private func applyEnvironmentBootstrapIfNeeded() {
+        guard !envBootstrapped, let store else { return }
+        if !store.bound && AppStore.hasBootstrapPairingEnvironment() {
+            if store.productMode == nil || store.needsModeChooser {
+                store.enterProductMode(.vita)
+            }
+            store.bootstrapPairingFromEnvironmentIfNeeded()
+        }
+        guard store.bound,
+              !store.relationshipId.isEmpty, !store.safetyNumber.isEmpty,
+              let env = Self.environmentBootstrap() else { return }
+        envBootstrapped = true
+        NSLog("[AURUM-CallWake] applying env bootstrap voip=%d bound=%d hasRel=%d hasSafety=%d online=%d",
+              Self.enabled ? 1 : 0, store.bound ? 1 : 0, store.relationshipId.isEmpty ? 0 : 1,
+              store.safetyNumber.isEmpty ? 0 : 1, call.online ? 1 : 0)
+        if Self.enabled {
+            enable(url: env.url, token: env.token, relation: store.relationshipId)
+        }
+        if !call.online {
+            try? call.connect(url: env.url, token: env.token, relationship: store.relationshipId,
+                              safety: store.safetyNumber, media: .shared)
+        }
     }
     private func restore() {
         guard Self.enabled,!call.online,let store,store.bound,!store.safetyNumber.isEmpty,
               let config = account(),config.relation == store.relationshipId else { return }
+        register()
         try? call.connect(url:config.url,token:config.token,relationship:config.relation,
                           safety:store.safetyNumber,media:.shared)
     }
@@ -108,6 +160,7 @@ import Security
         pending = nil; answered = nil
     }
     func pushRegistry(_ registry:PKPushRegistry,didUpdate credentials:PKPushCredentials,for type:PKPushType) {
+        NSLog("[AURUM-CallWake] voip token updated len=%d online=%d", credentials.token.count, call.online ? 1 : 0)
         call.registerPush(credentials.token.map { String(format:"%02x",$0) }.joined())
     }
     func pushRegistry(_ registry:PKPushRegistry,didInvalidatePushTokenFor type:PKPushType) {
