@@ -3,7 +3,10 @@ set -eu
 pkg=native/macos/AURUMIV
 swift build --package-path "$pkg" --target AURUMCore -j 4
 dir="$pkg/.build/debug"
-if [[ -f "$dir/libAURUMCore.a" && -d "$dir/AURUMCore.swiftmodule" ]]; then
+# SwiftPM can update the target object without rebuilding its product archive.
+if [[ -f "$dir/AURUMCore.o" && -d "$dir/AURUMCore.swiftmodule" ]]; then
+    core=(-I "$dir" "$dir/AURUMCore.o")
+elif [[ -f "$dir/libAURUMCore.a" && -d "$dir/AURUMCore.swiftmodule" ]]; then
     core=(-I "$dir" "$dir/libAURUMCore.a")
 else
     core=(-I "$dir/Modules" "$dir"/AURUMCore.build/*.swift.o)

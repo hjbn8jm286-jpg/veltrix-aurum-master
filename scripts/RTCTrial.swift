@@ -238,6 +238,9 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
             let caller = RelayTrial()
             defer { caller.finishCapture() }
             try await caller.prepare()
+            if caller.verifyResume && ProcessInfo.processInfo.environment["AURUM_TEST_LONG_OUTAGE"] == "1" {
+                caller.route.simulatedSignalOutage = .seconds(14)
+            }
             try caller.open("AURUM_LAB_B")
             try await caller.until { caller.route.online }
             caller.route.dial()
@@ -252,7 +255,11 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
             var restored = false
             for i in 1...(caller.verifyResume ? 120 : (caller.real ? 600 : 180)) {
                 try await Task.sleep(until:start + .seconds(i),clock:.continuous)
-                guard caller.bridge.active else {throw URLError(.networkConnectionLost)}
+                guard caller.bridge.active else {
+                    print("trial ended early",i,"received",caller.all)
+                    await caller.route.disconnect()
+                    return
+                }
                 caller.worst = max(caller.worst,(caller.last ?? start).duration(to:.now))
                 if i == 20, let session = caller.interruptSession {
                     let tasks = await session.allTasks

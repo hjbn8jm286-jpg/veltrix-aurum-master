@@ -44,6 +44,13 @@ final class AdaptiveCallTests: XCTestCase {
         XCTAssertFalse(r.slowTCPRetry(attempt:1,forced:true,rtt:0.7,at:t + .seconds(30)))
     }
 
+    func testResumePausesAreBoundedByWholeOutageWindow() {
+        XCTAssertEqual(CallResumeWindow.pause(1),.milliseconds(250))
+        XCTAssertEqual(CallResumeWindow.pause(100),.milliseconds(1500))
+        XCTAssertGreaterThan(CallResumeWindow.limit,.seconds(14))
+        XCTAssertLessThan(CallResumeWindow.limit,.seconds(30))
+    }
+
     func testNewCameraClockDoesNotStallOnOldTimestamp() {
         XCTAssertTrue(CallCameraTiming.elapsed(0.04, after:987).isInfinite)
         XCTAssertTrue(CallCameraTiming.elapsed(0.01, after:0).isInfinite)

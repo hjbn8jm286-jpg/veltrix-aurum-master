@@ -289,7 +289,7 @@ class Room:
         elif cmd=='end':
             await self.hangup(name)
 
-    async def expire_resume(self, name, marker, delay=12):
+    async def expire_resume(self, name, marker, delay=30):
         await asyncio.sleep(delay)
         async with self.lock:
             if self.absent.get(name) is marker:

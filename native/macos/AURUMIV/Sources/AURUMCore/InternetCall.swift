@@ -53,6 +53,14 @@ struct CallRouteHold {
     }
 }
 
+enum CallResumeWindow {
+    // Keep the local deadline shorter than the relay's 30-second retention.
+    static let limit = Duration.seconds(25)
+    static func pause(_ failure: Int) -> Duration {
+        .milliseconds(min(1500, 250 * min(6,max(1,failure))))
+    }
+}
+
 @MainActor public final class InternetCall: ObservableObject {
     public static let shared = InternetCall()
     @Published public private(set) var online = false
@@ -66,6 +74,9 @@ struct CallRouteHold {
     public var onConnected: (()->Void)?
     private var channel: URLSessionWebSocketTask?
     private var resumable: String?
+    #if DEBUG
+    var simulatedSignalOutage: Duration = .zero
+    #endif
     private var reader: Task<Void,Never>?
     private var relation = "", safety = ""
     private var cipher: AurumSFrameCipher?
@@ -233,6 +244,7 @@ struct CallRouteHold {
                             failures = 0
                             self.online = true
                             self.line = "已恢复 · 加密通话"
+                            self.media?.videoBudget.requestRefresh()
                             self.rtc?.recoverAfterReconnect()
                             continue
                         }
@@ -245,7 +257,7 @@ struct CallRouteHold {
                 } catch {
                     guard let self, self.channel === active else { return }
                     guard let id = self.current, self.resumable == id, !self.waiting,
-                          self.candidate == nil, failures < 4,
+                          self.candidate == nil,
                           active.closeCode != .normalClosure else {
                         await self.disconnect()
                         self.line = "连接中断，请检查服务器与设备凭据（\((error as NSError).code)）"
@@ -253,7 +265,7 @@ struct CallRouteHold {
                     }
                     if deadline == nil {
                         deadline = Task { [weak self] in
-                            do { try await Task.sleep(for:.seconds(10)) } catch { return }
+                            do { try await Task.sleep(for:CallResumeWindow.limit) } catch { return }
                             guard let self, self.current == id, !self.online else { return }
                             await self.disconnect()
                         }
@@ -262,7 +274,13 @@ struct CallRouteHold {
                     self.line = "网络中断，正在恢复通话…"
                     active.cancel()
                     failures += 1
-                    do { try await Task.sleep(for:.milliseconds(350 * failures)) } catch { return }
+                    // Fast failures while Wi-Fi is reassociating must not exhaust a
+                    // fixed retry count. A single deadline owns the whole outage.
+                    var wait = CallResumeWindow.pause(failures)
+                    #if DEBUG
+                    if failures == 1 { wait = max(wait,self.simulatedSignalOutage) }
+                    #endif
+                    do { try await Task.sleep(for:wait) } catch { return }
                     guard self.channel === active, !Task.isCancelled else { return }
                     guard self.current == id else { await self.disconnect(); return }
                     restoring = id
