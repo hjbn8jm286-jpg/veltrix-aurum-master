@@ -48,7 +48,7 @@ final class DeviceSync: ObservableObject {
 
     private weak var desk: OperaEngine?
     private var deskOnly = false
-    private var invitationTimer: Task<Void,Never>?
+    private var invitationTimer: DispatchWorkItem?
     var onDeskChange: (() -> Void)?
     init(workspace: Bool) { deskOnly = workspace }
     func bindDesk(_ engine: OperaEngine) {
@@ -130,14 +130,15 @@ final class DeviceSync: ObservableObject {
             }
             server.start(queue:.main)
             if deskOnly {
-                invitationTimer = Task { [weak self] in
-                    do { try await Task.sleep(nanoseconds:600_000_000_000) } catch { return }
+                let expiry = DispatchWorkItem { [weak self] in
                     guard let self, self.token == current else { return }
                     self.invitation = ""
                     self.listener?.cancel()
                     self.listener = nil
                     if self.link == nil { self.stop("同步码已过期，请重新生成") }
                 }
+                invitationTimer = expiry
+                DispatchQueue.main.asyncAfter(deadline:.now() + 600, execute:expiry)
             }
         } catch { stop("无法启动设备同步") }
     }

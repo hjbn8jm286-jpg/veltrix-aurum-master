@@ -18,10 +18,14 @@ import SwiftUI
         try engine.saveLocal(.meet,body:"iPad minutes")
         let sync = DeviceSync(workspace:true)
         sync.bindDesk(engine)
-        sync.join(code,direct:DeviceSync.directEndpoint(env["AURUM_DESK_ADDRESS"] ?? ""))
+        sync.join(code)
         defer { sync.stop() }
         var sent = false
-        for _ in 0..<450 {
+        for tick in 0..<450 {
+            if tick == 100, sync.lastSync == nil, let address = env["AURUM_DESK_ADDRESS"],
+               let endpoint = DeviceSync.directEndpoint(address) {
+                sync.join(code,direct:endpoint)
+            }
             if let item = engine.state.tasks.first, !sent, engine.state.docs.first?.title == "Mac" {
                 try engine.saveLocal(.tasks,id:item.id,title:item.title,status:"confirmed")
                 sent = true
