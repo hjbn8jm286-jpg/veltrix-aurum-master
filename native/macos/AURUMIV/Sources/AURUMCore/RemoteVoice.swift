@@ -29,7 +29,7 @@ final class RemoteVoice {
 
     func receive(_ packet: Packet) {
         let now = ContinuousClock.now
-        guard packet.bytes.count == 640, packet.arrival >= cutoff, now >= retryAfter,
+        guard packet.bytes.count == 640, packet.arrival > cutoff, now >= retryAfter,
               packet.arrival.duration(to: now) <= .milliseconds(100),
               lastCounter.map({ packet.counter > $0 }) ?? true else { return }
         if let prior = lastArrival, prior.duration(to: packet.arrival) > .milliseconds(120) {
