@@ -203,7 +203,7 @@ public final class OperaEngine: @unchecked Sendable {
             }
             self.state = loaded
         } else {
-            persist()
+            try Self.saveSealed(state, to: stateURL, passphrase: sealPassphrase)
         }
     }
 
@@ -978,8 +978,54 @@ public final class OperaEngine: @unchecked Sendable {
         if state.lastLines.count > 200 { state.lastLines = Array(state.lastLines.prefix(200)) }
     }
 
+    /// Local entries never establish a peer, send invitations, or change shared records.
+    @discardableResult
+    public func saveLocal(_ tab: AurumOperaTab, id: String? = nil, title: String = "",
+                          body: String = "", status: String = "open", remove: Bool = false) throws -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = id ?? "local-" + UUID().uuidString
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard key.hasPrefix("local-"), !remove || id != nil,
+              let disk = Self.loadSealed(stateURL, passphrase: sealPassphrase),
+              disk.vid == state.vid else { throw CocoaError(.fileReadNoPermission) }
+        var next = disk
+        let invalid = CocoaError(.fileWriteInvalidFileName)
+        switch tab {
+        case .work, .meet:
+            let kind = tab == .work ? "note" : "minutes"
+            guard remove || !text.isEmpty else { throw invalid }
+            if id == nil {
+                next.works.insert(AurumOperaWorkItem(id:key,kind:kind,body:body),at:0)
+            } else if let i = next.works.firstIndex(where:{$0.id == key && $0.kind == kind}) {
+                if remove { next.works.remove(at:i) } else { next.works[i].body = body }
+            } else { throw invalid }
+        case .docs:
+            guard remove || (!title.isEmpty && !text.isEmpty) else { throw invalid }
+            if id == nil {
+                next.docs.insert(AurumOperaDocItem(id:key,title:title,body:body),at:0)
+            } else if let i = next.docs.firstIndex(where:{$0.id == key && !$0.revoked}) {
+                if remove { next.docs.remove(at:i) }
+                else { next.docs[i].title = title; next.docs[i].body = body }
+            } else { throw invalid }
+        case .tasks:
+            guard remove || (!title.isEmpty && ["open","running","confirmed"].contains(status)) else { throw invalid }
+            if id == nil {
+                next.tasks.insert(AurumOperaTaskItem(id:key,title:title,status:status),at:0)
+            } else if let i = next.tasks.firstIndex(where:{$0.id == key}) {
+                if remove { next.tasks.remove(at:i) }
+                else { next.tasks[i].title = title; next.tasks[i].status = status }
+            } else { throw invalid }
+        case .me: throw invalid
+        }
+        try Self.saveSealed(next, to:stateURL, passphrase:sealPassphrase)
+        state = next
+        return key
+    }
+
     private func persist() {
-        Self.saveSealed(state, to: stateURL, passphrase: sealPassphrase)
+        try? Self.saveSealed(state, to: stateURL, passphrase: sealPassphrase)
     }
 
     private func split2(_ rest: String) -> (String, String) {
@@ -1017,13 +1063,13 @@ public final class OperaEngine: @unchecked Sendable {
         return SymmetricKey(data: Data(SHA256.hash(data: material)))
     }
 
-    private static func saveSealed(_ snap: Snapshot, to url: URL, passphrase: String) {
+    private static func saveSealed(_ snap: Snapshot, to url: URL, passphrase: String) throws {
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
         guard let plain = try? enc.encode(snap),
               let box = try? AES.GCM.seal(plain, using: sealKey(passphrase)),
-              let combined = box.combined else { return }
-        try? combined.write(to: url, options: .atomic)
+              let combined = box.combined else { throw CocoaError(.fileWriteUnknown) }
+        try combined.write(to: url, options: .atomic)
     }
 
     private static func loadSealed(_ url: URL, passphrase: String) -> Snapshot? {

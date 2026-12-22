@@ -25,10 +25,10 @@ struct OperaWorkspaceView: View {
     @ViewBuilder
     private func operaPane(_ tab: AurumOperaTab) -> some View {
         switch tab {
-        case .work: OperaWorkPane()
-        case .docs: OperaDocsPane()
-        case .tasks: OperaTasksPane()
-        case .meet: OperaMeetPane()
+        case .work: Desk(tab: .work).id(AurumOperaTab.work)
+        case .docs: Desk(tab: .docs).id(AurumOperaTab.docs)
+        case .tasks: Desk(tab: .tasks).id(AurumOperaTab.tasks)
+        case .meet: Desk(tab: .meet).id(AurumOperaTab.meet)
         case .me: OperaMePane()
         }
     }
@@ -273,5 +273,200 @@ private func header(_ title: String, _ subtitle: String) -> some View {
     VStack(alignment: .leading, spacing: 4) {
         Text(title).font(.title2.weight(.semibold)).foregroundStyle(AurumTheme.gold)
         Text(subtitle).font(.caption).foregroundStyle(AurumTheme.ivory.opacity(0.65))
+    }
+}
+
+private struct DeskItem: Identifiable {
+    var id: String
+    var title: String
+    var body: String
+    var status = "open"
+    var local: Bool { id.hasPrefix("local-") }
+}
+
+private struct Desk: View {
+    @EnvironmentObject var store: AppStore
+    let tab: AurumOperaTab
+    @State private var query = ""
+    @State private var editing: DeskItem?
+    @State private var deleting: DeskItem?
+    @State private var failed = false
+    @State private var showDone = true
+    @State private var tools = false
+
+    private var label: String {
+        switch tab {
+        case .work: return "工作笔记"
+        case .tasks: return "任务"
+        case .docs: return "文档"
+        default: return "会议纪要"
+        }
+    }
+    private var items: [DeskItem] {
+        switch tab {
+        case .docs:
+            return store.operaDocs.filter { !$0.revoked }.map { DeskItem(id:$0.id,title:$0.title,body:$0.body) }
+        case .tasks:
+            return store.operaTasks.map { DeskItem(id:$0.id,title:$0.title,body:"",status:$0.status) }
+        default:
+            let kinds = tab == .meet ? ["minutes"] : ["note","work","work-letter"]
+            return store.operaWorks.filter { kinds.contains($0.kind) }.map {
+                DeskItem(id:$0.id,title:"",body:$0.body)
+            }
+        }
+    }
+    private var results: [DeskItem] {
+        items.filter { (showDone || $0.status != "confirmed") &&
+            (query.isEmpty || ($0.title + " " + $0.body).localizedCaseInsensitiveContains(query)) }
+    }
+    private func save(_ item: DeskItem, remove: Bool = false) throws {
+        guard let engine = store.operaEngine else { throw CocoaError(.fileWriteUnknown) }
+        try engine.saveLocal(tab, id:item.id.isEmpty ? nil : item.id, title:item.title, body:item.body,
+                             status:item.status, remove:remove)
+        store.reloadOperaWorkspace()
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:16) {
+            HStack {
+                Text(label).font(.system(.title,design:.serif).bold())
+                Spacer()
+                Button { editing = DeskItem(id:"",title:"",body:"") } label: {
+                    Label("新建",systemImage:"plus")
+                }.buttonStyle(AurumPrimary()).accessibilityIdentifier("desk.new")
+            }
+            TextField("搜索"+label,text:$query).textFieldStyle(.roundedBorder)
+            if tab == .tasks { Toggle("显示已完成",isOn:$showDone) }
+            if results.isEmpty {
+                Spacer()
+                VStack(spacing:12) {
+                    Image(systemName:tab.systemImage).font(.largeTitle)
+                    Text(items.isEmpty ? "还没有"+label : "没有匹配的内容").font(.headline)
+                    Text(items.isEmpty ? "点「新建」开始，内容保存在本机。" : "试试其他关键词或筛选条件。").font(.callout)
+                }.frame(maxWidth:.infinity).foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing:12) {
+                        ForEach(results) { item in
+                            row(item)
+                        }
+                    }
+                }
+            }
+            Divider()
+            HStack {
+                Label("仅保存在这台设备",systemImage:"lock").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("协作工具（模拟）") { tools = true }.font(.caption)
+            }
+        }.padding(22)
+        .sheet(item:$editing) { item in
+            DeskEditor(tab:tab,label:label,item:item) { value in
+                try save(value)
+                query = ""
+                if value.status == "confirmed" { showDone = true }
+            }
+        }
+        .sheet(isPresented:$tools) {
+            VStack {
+                HStack { Text("协作模拟 · 不会发送给他人"); Spacer(); Button("关闭") { tools=false } }.padding()
+                switch tab {
+                case .work: OperaWorkPane()
+                case .tasks: OperaTasksPane()
+                case .docs: OperaDocsPane()
+                default: OperaMeetPane()
+                }
+            }
+            #if os(macOS)
+            .frame(minWidth:820,minHeight:580)
+            #endif
+        }
+        .confirmationDialog("删除这条本机记录？",isPresented:Binding(get:{deleting != nil},set:{if !$0 {deleting=nil}}),titleVisibility:.visible,presenting:deleting) { item in
+            Button("删除",role:.destructive) { do { try save(item,remove:true) } catch { failed=true } }
+        }
+        .alert("未能保存更改，请检查可用空间后重试",isPresented:$failed) { Button("好") {} }
+    }
+    private func row(_ item:DeskItem) -> some View {
+        HStack(alignment:.top,spacing:12) {
+            if tab == .tasks {
+                Button {
+                    var changed = item
+                    changed.status = item.status == "confirmed" ? "open" : "confirmed"
+                    do { try save(changed) } catch { failed = true }
+                } label: {
+                    Image(systemName:item.status == "confirmed" ? "checkmark.circle.fill" : "circle").font(.title2)
+                }.disabled(!item.local).accessibilityLabel(item.status == "confirmed" ? "重新打开" : "完成任务")
+            }
+            Button { editing = item } label: {
+                VStack(alignment:.leading,spacing:6) {
+                    if !item.title.isEmpty { Text(item.title).font(.headline).strikethrough(item.status == "confirmed") }
+                    if !item.body.isEmpty { Text(item.body).lineLimit(4) }
+                    if item.status == "running" { Text("进行中").font(.caption).foregroundStyle(.secondary) }
+                    if !item.local { Text("协作记录 · 只读").font(.caption).foregroundStyle(.secondary) }
+                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if item.local {
+                Menu {
+                    Button("编辑") { editing = item }
+                    Button("删除",role:.destructive) { deleting = item }
+                } label: { Image(systemName:"ellipsis.circle") }.fixedSize()
+            }
+        }.padding(16).background(.quaternary.opacity(0.45),in:RoundedRectangle(cornerRadius:14))
+    }
+}
+
+private struct DeskEditor: View {
+    let tab:AurumOperaTab
+    let label:String
+    @State var item:DeskItem
+    let commit:(DeskItem)throws->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var saveFailed = false
+    @State private var discard = false
+    private var editable:Bool { item.local || item.id.isEmpty }
+    private var valid:Bool {
+        ((tab != .docs && tab != .tasks) || !item.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+        && (tab == .tasks || !item.body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:16) {
+            HStack {
+                Button(editable ? "取消" : "关闭") { if editable { discard = true } else { dismiss() } }
+                Spacer()
+                Text(label).font(.headline)
+                Spacer()
+                if editable {
+                    Button("保存") {
+                        do { try commit(item); dismiss() } catch { saveFailed = true }
+                    }.keyboardShortcut(.defaultAction).disabled(!valid).accessibilityIdentifier("desk.save")
+                }
+            }
+            if editable {
+                if tab == .docs || tab == .tasks {
+                    TextField("标题",text:$item.title).textFieldStyle(.roundedBorder).accessibilityIdentifier("desk.title")
+                }
+                if tab == .tasks {
+                    Picker("状态",selection:$item.status) {
+                        Text("待办").tag("open")
+                        Text("进行中").tag("running")
+                        Text("已完成").tag("confirmed")
+                    }.pickerStyle(.segmented)
+                } else {
+                    Text(tab == .meet ? "议题、决定和下一步" : "正文").foregroundStyle(.secondary)
+                    TextEditor(text:$item.body).font(.body).frame(minHeight:145)
+                        .accessibilityIdentifier("desk.body")
+                        .overlay(RoundedRectangle(cornerRadius:6).stroke(.secondary.opacity(0.4)))
+                }
+            } else {
+                ScrollView { Text(item.title + "\n" + item.body).textSelection(.enabled) }
+            }
+            if saveFailed { Text("未能保存，输入已保留。请检查可用空间后重试。").foregroundStyle(.orange) }
+        }.padding(24).interactiveDismissDisabled(editable)
+        #if os(macOS)
+        .frame(minWidth:480,minHeight:220)
+        #endif
+        .confirmationDialog("放弃本次编辑？",isPresented:$discard,titleVisibility:.visible) {
+            Button("放弃更改",role:.destructive) { dismiss() }
+        }
     }
 }
