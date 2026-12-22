@@ -8,15 +8,13 @@ import SwiftUI
 /// media encryption posture honestly.
 struct CallWindowView: View {
     @EnvironmentObject private var store: AurumAppStore
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var route = InternetCall.shared
     @ObservedObject private var mediaBridge = AurumCallMediaBridge.shared
     @ObservedObject private var screenCapture = AurumScreenCapture.shared
 
     @State private var cameraEnabled: Bool = false
-    private var muted: Bool { mediaBridge.isMuted }
-    @State private var screenSharing: Bool = false
+    @State private var shareBusy = false
     @State private var activeCameraPosition: String = "front"
     @State private var cameraPermissionNote: String = "正在初始化原生 AVFoundation 视频采集…"
     private let callState = AurumPrivateCallStateMachine()
@@ -33,256 +31,120 @@ struct CallWindowView: View {
                          "Legacy call mode · shared sending and receiving key. Avoid sensitive content.")
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            // Header with honest encryption posture
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("1:1 私人通话 · \(store.peerDisplayName)")
-                        .font(.headline)
-                    Text(aurumText(
-                        store.language,
-                        "仅限绑定双方参与 · 不自动录制",
-                        "Only the two bound people · no automatic recording"
-                    ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if !mediaBridge.qualityLine.isEmpty { Text(mediaBridge.qualityLine).font(.caption) }
-                    Text(callPostureLine)
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                    if !mediaBridge.recoveryLine.isEmpty {
-                        Text(mediaBridge.recoveryLine).foregroundStyle(.orange)
+    @State private var connectedSince: Date?
+    @State private var lanAddress: String?
+    private var connected: Bool { mediaBridge.active && !mediaBridge.peerEndpoint.isEmpty }
+    private var display: CallDisplay {
+        let media = mediaBridge
+        var view = CallDisplay(peer: store.peerDisplayName, connected: connected, camera: cameraEnabled,
+                               muted: media.isMuted, speaker: media.remoteSoundEnabled, sharing: screenCapture.active)
+        view.english = store.language == .en
+        view.started = connectedSince
+        view.startingShare = shareBusy && !screenCapture.active
+        view.shareStatus = screenCapture.statusLine
+        view.recording = store.rtcSession?.recordingActive == true
+        view.remote = media.remotePreviewImage.map { Image(decorative: $0, scale: 1) }
+        view.path = route.current != nil ? route.mediaPath : view.text("局域网", "LAN")
+        view.quality = media.qualityLine
+        view.reconnect = media.recoveryLine
+        if media.plaintextSeenOnWire { view.caution = media.statusLine }
+        else if connected && media.mediaKeyVersion != "v3" { view.caution = callPostureLine }
+        if !connected, route.current == nil, let ip = lanAddress {
+            view.hint = view.text("在另一台设备上输入本机地址 ", "Enter this address on the other device  ") + ip
+        }
+        if cameraEnabled && !screenCapture.active && ["未授予", "摄像头权限未", "未检测到", "AVFoundation 初始化失败"].contains(where: cameraPermissionNote.hasPrefix) {
+            view.cameraProblem = cameraPermissionNote
+        }
+        view.micProblem = connected && !media.isMuted && !media.physicalMicActive
+        view.handoffPending = media.awaitingHandoff || (route.current != nil && route.waiting)
+        view.canFloat = media.active
+        view.detail = [("连接", media.statusLine), ("加密", callPostureLine),
+                       ("麦克风", media.micStateLine), ("播放", media.playbackLine),
+                       ("摄像头", cameraEnabled ? cameraPermissionNote : ""),
+                       ("共享", screenCapture.statusLine), ("设备接力", media.continuumStatusLine),
+                       ("互联网通话", route.current == nil ? "" : route.line)]
+        return view
+    }
+
+    @ViewBuilder private var handoff: some View {
+        if route.current != nil {
+            Button(route.waiting ? "等待接听" : "转到另一台设备") { route.move() }.disabled(route.waiting)
+        } else {
+            Menu {
+                let roster = Set(mediaBridge.continuumRosterDevices)
+                let fromStore = store.devices.filter { $0.status == "active" }.map(\.deviceId)
+                let ids = Array(roster.intersection(fromStore)).filter { $0 != store.identity?.deviceId }.sorted()
+                if mediaBridge.awaitingHandoff {
+                    Button("取消接力，留在本机") {
+                        mediaBridge.cancelHandoff()
+                        mediaBridge.continuumStatusLine = "已取消接力，本机继续通话"
                     }
-                    if mediaBridge.active && mediaBridge.peerEndpoint.isEmpty,
-                       let ip = AurumCallMediaBridge.primaryLANAddress() {
-                        Text("在对方 iPad 上输入本机地址 " + ip).font(.caption).textSelection(.enabled)
-                    }
-                    Text(mediaBridge.statusLine)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(mediaBridge.plaintextSeenOnWire ? .red : .secondary)
-                        .textSelection(.enabled)
-                    HStack {
-                        Button {
-                            mediaBridge.setRemoteSoundEnabled(!mediaBridge.remoteSoundEnabled)
-                        } label: {
-                            Label(mediaBridge.remoteSoundEnabled ? mediaBridge.playbackLine : "已关闭对方声音",
-                                  systemImage: mediaBridge.remoteSoundEnabled ? "speaker.wave.2" : "speaker.slash")
-                        }
-                        .controlSize(.small)
-                        .help(mediaBridge.remoteSoundEnabled ? "关闭对方声音" : "开启对方声音")
-                        Text(mediaBridge.micStateLine)
-                            .font(.caption)
-                            .foregroundStyle(mediaBridge.physicalMicActive ? .green : .orange)
-                            .textSelection(.enabled)
-                        if mediaBridge.active && !muted && !mediaBridge.physicalMicActive && !mediaBridge.peerEndpoint.isEmpty {
-                            Button("重试麦克风") { mediaBridge.retryMicrophone() }.controlSize(.small)
-                        }
-                    }
-                    Text(mediaBridge.continuumStatusLine)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                    if screenCapture.active || !screenCapture.statusLine.contains("未启动") {
-                        Text(screenCapture.statusLine)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(screenCapture.active ? .green : .orange)
-                            .textSelection(.enabled)
-                    }
-                }
-                Spacer()
-                if store.rtcSession?.recordingActive == true {
-                    Label("双方已同意录制中", systemImage: "record.circle.fill")
-                        .foregroundStyle(.red)
-                        .font(.caption.weight(.semibold))
-                }
-            }
-            .padding(14)
-            .background(AurumColors.card(for: scheme))
-
-            Divider()
-
-            // Main stage: screen share OR camera preview + remote SFrame-decoded PiP
-            ZStack {
-                Color.black
-                if screenCapture.active, let screen = screenCapture.previewImage {
-                    Image(decorative: screen, scale: 1.0)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .overlay(alignment: .topLeading) {
-                            Text("本机屏幕 · ScreenCaptureKit → SFrame")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(6)
-                                .background(.black.opacity(0.55))
-                                .padding(10)
-                        }
-                } else if cameraEnabled {
-                    NativeCameraPreview(
-                        statusText: $cameraPermissionNote,
-                        cameraPosition: $activeCameraPosition
-                    )
-                } else if let remote = mediaBridge.remotePreviewImage {
-                    Image(decorative: remote, scale: 1.0)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    VStack(spacing: 10) {
-                        Image(systemName: "video.slash")
-                            .font(.system(size: 40))
-                            .foregroundStyle(AurumColors.gold)
-                        Text("摄像头已关闭（纯语音模式）")
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
-                }
-
-                if let remote = mediaBridge.remotePreviewImage {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Image(decorative: remote, scale: 1.0)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 168, height: 120)
-                                .clipped()
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .stroke(AurumColors.gold.opacity(0.85), lineWidth: 1)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                .overlay(alignment: .bottomLeading) {
-                                    Text("远端 · SFrame")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(4)
-                                        .background(.black.opacity(0.55))
-                                }
-                                .padding(12)
-                        }
-                        Spacer()
-                    }
-                }
-
-                VStack {
-                    Spacer()
-                    Text(cameraPermissionNote)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.8))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.black.opacity(0.55), in: Capsule())
-                        .padding(.bottom, 12)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            Divider()
-
-            Button { CallPanel.shared.show() } label: { Label("画中画", systemImage: "pip.enter") }
-                .disabled(!mediaBridge.active)
-            // Native call controls
-            HStack(spacing: 10) {
-                Button {
-                    let next = !mediaBridge.isMuted
-                    mediaBridge.setMuted(next)
-                    if route.current == nil { Task { await store.toggleCallMute(next) } }
-                } label: {
-                    Label(muted ? "取消静音" : "静音", systemImage: muted ? "mic.slash.fill" : "mic.fill")
-                }
-                .buttonStyle(.bordered)
-
-                Button {
-                    cameraEnabled.toggle()
-                    mediaBridge.setCameraEnabled(cameraEnabled)
-                    if route.current == nil { Task { await store.toggleCallCamera(cameraEnabled) } }
-                } label: {
-                    Label(cameraEnabled ? "关闭摄像头" : "开启摄像头", systemImage: cameraEnabled ? "video.fill" : "video.slash.fill")
-                }
-                .buttonStyle(.bordered)
-
-                Button {
-                    // Flip label + drive real AVCaptureDevice reconfigure via binding.
-                    activeCameraPosition = callState.switchCamera()
-                } label: {
-                    Label("切换镜头(\(activeCameraPosition))", systemImage: "arrow.triangle.2.circlepath.camera")
-                }
-                .buttonStyle(.bordered)
-                .help("在可用摄像头间真实切换（前置/后置/Continuity/外接）")
-
-                Button {
-                    let next = !screenCapture.active
-                    screenSharing = next
-                    Task {
-                        if route.current != nil {
-                            if next { await screenCapture.start() } else { await screenCapture.stop() }
-                        } else { await store.toggleCallScreenShare(next) }
-                        screenSharing = screenCapture.active
-                        if screenCapture.active {
-                            cameraPermissionNote = screenCapture.statusLine
-                        }
-                    }
-                } label: {
-                    Label(
-                        screenCapture.active ? "停止屏幕共享" : "屏幕共享",
-                        systemImage: "rectangle.inset.filled.and.person.filled"
-                    )
-                }
-                .buttonStyle(.bordered)
-                .tint(screenCapture.active ? AurumColors.accent(for: scheme) : nil)
-                .help("ScreenCaptureKit 采集主屏 → H.264 → SFrame（需屏幕录制权限；非 SFU）")
-
-                if route.current != nil {
-                    Button(route.waiting ? "等待接听" : "转到另一台设备") { route.move() }.disabled(route.waiting)
-                } else {
-                Menu {
-                    let roster = Set(mediaBridge.continuumRosterDevices)
-                    let fromStore = store.devices.filter { $0.status == "active" }.map(\.deviceId)
-                    let ids = Array(roster.intersection(fromStore)).filter { $0 != store.identity?.deviceId }.sorted()
-                    if mediaBridge.awaitingHandoff {
-                        Button("取消接力，留在本机") {
-                            mediaBridge.cancelHandoff()
-                            mediaBridge.continuumStatusLine = "已取消接力，本机继续通话"
-                        }
-                    } else if ids.isEmpty {
-                        Button("广播名册 / 等待对端设备…") {
-                            AurumCallMediaBridge.shared.announceContinuumRoster()
-                        }
-                    } else {
-                        ForEach(ids, id: \.self) { did in
-                            Button("接力到 \(did)") {
-                                _ = store.continuumHandoff(toDeviceId: did)
-                            }
-                        }
-                    }
-                    Button("刷新 CONTINUUM 名册") {
+                } else if ids.isEmpty {
+                    Button("广播名册 / 等待对端设备…") {
                         AurumCallMediaBridge.shared.announceContinuumRoster()
                     }
-                } label: {
-                    Label("CONTINUUM 接力", systemImage: "arrow.triangle.branch")
-                }
-                .help("仅限已授权且版本兼容的设备。等待确认时保留本机通话。")
-                }
-
-                Spacer()
-
-                Button(role: .destructive) {
-                    Task {
-                        if route.current != nil { await route.hangUp() }
-                        else { await store.endPrivateCall() }
-                        dismiss()
+                } else {
+                    ForEach(ids, id: \.self) { did in
+                        Button("接力到 \(did)") {
+                            _ = store.continuumHandoff(toDeviceId: did)
+                        }
                     }
-                } label: {
-                    Label("挂断", systemImage: "phone.down.fill")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
+                Button("刷新 CONTINUUM 名册") {
+                    AurumCallMediaBridge.shared.announceContinuumRoster()
+                }
+            } label: {
+                Label("CONTINUUM 接力", systemImage: "arrow.triangle.branch")
             }
-            .padding(14)
-            .background(AurumColors.card(for: scheme))
+            .help("仅限已授权且版本兼容的设备。等待确认时保留本机通话。")
+        }
+
+    }
+
+    private func perform(_ action: CallAction) {
+        switch action {
+        case .mute:
+            let next = !mediaBridge.isMuted
+            mediaBridge.setMuted(next)
+            if route.current == nil { Task { await store.toggleCallMute(next) } }
+        case .camera:
+            let next = !cameraEnabled
+            cameraEnabled = next
+            mediaBridge.setCameraEnabled(next)
+            if route.current == nil { Task { await store.toggleCallCamera(next) } }
+        case .audio: mediaBridge.setRemoteSoundEnabled(!mediaBridge.remoteSoundEnabled)
+        case .pip: CallPanel.shared.show()
+        case .flip: activeCameraPosition = callState.switchCamera()
+        case .retryMic: mediaBridge.retryMicrophone()
+        case .share:
+            guard !shareBusy else { return }
+            shareBusy = true
+            let next = !screenCapture.active
+            Task {
+                defer { shareBusy = false }
+                if route.current != nil {
+                    if next { await screenCapture.start() } else { await screenCapture.stop() }
+                } else { await store.toggleCallScreenShare(next) }
+            }
+        case .end:
+            Task {
+                if route.current != nil { await route.hangUp() }
+                else { await store.endPrivateCall() }
+                dismiss()
+            }
+        }
+    }
+
+    var body: some View {
+        CallStage(state: display, action: perform) {
+            NativeCameraPreview(statusText: $cameraPermissionNote, cameraPosition: $activeCameraPosition)
+        } extras: { handoff }
+        .onChange(of: connected) { ready in
+            if ready && connectedSince == nil { connectedSince = Date() }
         }
         .onAppear {
+            if connected { connectedSince = Date() }
+            if route.current == nil { lanAddress = AurumCallMediaBridge.primaryLANAddress() }
             cameraEnabled = route.current == nil && (store.rtcSession?.videoEnabled ?? (store.rtcSession?.mediaKind == "video"))
             mediaBridge.setCameraEnabled(cameraEnabled)
         }
@@ -296,6 +158,28 @@ struct CallWindowView: View {
                 await AurumScreenCapture.shared.stop()
             }
         }
+    }
+}
+
+struct RelayCallLobby: View {
+    @EnvironmentObject private var store: AurumAppStore
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var route = InternetCall.shared
+
+    var body: some View {
+        Group {
+            if !store.isLocked && store.isBound && route.current == nil && (route.incoming != nil || route.waiting) {
+                CallInvitation(peer: store.peerDisplayName, subtitle: route.line, english: store.language == .en,
+                               answer: route.incoming != nil ? { route.accept() } : nil) {
+                    if route.incoming != nil { route.reject(); dismiss() }
+                    else { Task { await route.hangUp(); dismiss() } }
+                }.frame(minWidth:440, minHeight:470)
+            } else {
+                RelaySettings(relationship:store.bindingStatus.binding?.relationshipId ?? "", safety:store.safetyNumber)
+                    .padding(24).frame(minWidth:440, minHeight:280)
+            }
+        }
+        .onChange(of: route.current) { id in if id != nil { dismiss() } }
     }
 }
 

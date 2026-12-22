@@ -14,67 +14,103 @@ struct TabletCall: View {
     @State private var reason = ""
     @State private var host = ""
     @State private var generation = UUID()
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
+    @State private var connectedSince: Date?
+    private var connected: Bool { media.active && !media.peerEndpoint.isEmpty }
+    private var display: CallDisplay {
+        var view = CallDisplay(peer: store.peerName, connected: connected, camera: video, muted: media.isMuted,
+                               speaker: media.remoteSoundEnabled, sharing: share.active)
+        view.english = store.language == .en
+        view.started = connectedSince
+        view.startingShare = share.starting
+        view.shareStatus = share.statusLine
+        view.remote = media.remotePreviewImage.map { Image(decorative: $0, scale: 1) }
+        view.path = route.current != nil ? route.mediaPath : view.text("局域网", "LAN")
+        view.quality = media.qualityLine
+        view.reconnect = media.recoveryLine
+        if media.plaintextSeenOnWire { view.caution = media.statusLine }
+        else if connected && media.mediaKeyVersion != "v3" {
+            view.caution = view.text("旧版通话模式，请勿传输敏感信息", "Legacy call mode. Avoid sensitive content.")
+        }
+        view.cameraProblem = video && !share.active ? camera.note : ""
+        view.micProblem = connected && !media.isMuted && !media.physicalMicActive
+        view.handoffPending = route.current != nil && route.waiting
+        view.canFloat = media.remotePreviewImage != nil
+        view.detail = [("连接", media.statusLine), ("麦克风", media.micStateLine), ("播放", media.playbackLine),
+                       ("摄像头", video ? camera.note : ""), ("共享", share.statusLine),
+                       ("互联网通话", route.current == nil ? "" : route.line)]
+        return view
+    }
+
+    private func perform(_ action: CallAction) {
+        switch action {
+        case .mute: media.setMuted(!media.isMuted)
+        case .camera: setVideo(!video)
+        case .audio: media.setRemoteSoundEnabled(!media.remoteSoundEnabled)
+        case .pip: pip.toggle()
+        case .flip: camera.flip()
+        case .retryMic: media.retryMicrophone()
+        case .share:
+            if share.active { share.stop() } else { share.start() }
+        case .end: end()
+        }
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(spacing:15) {
-                Text("同一局域网可直接呼叫。跨网络请先连接通话服务。加密尚未独立核验。")
-                    .font(.footnote)
-                if media.active {
-                    ZStack {
-                        Color.black
-                        if let image = media.remotePreviewImage {
-                            Image(decorative:image,scale:1).resizable().scaledToFit()
-                        } else {
-                            Label(media.peerEndpoint.isEmpty ? "等待对方加入" : "语音通话",systemImage:"waveform")
-                                .foregroundColor(.white)
-                        }
-                        PictureAnchor(pip:pip,frame:media.remotePreviewImage)
-                    }.aspectRatio(16/9,contentMode:.fit)
-                    if video && !share.active { CameraPreview(session:camera.session).frame(width:144,height:108).clipped() }
-                    Group {
-                        Text(media.statusLine)
-                        Text(media.micStateLine)
-                        Text(media.qualityLine)
-                        Text(media.recoveryLine)
-                        if video { Text(camera.note) }
-                        if share.active || !share.statusLine.isEmpty { Text(share.statusLine) }
-                    }.font(.caption)
-                    HStack {
-                        Button(media.isMuted ? "解除静音" : "静音") { media.setMuted(!media.isMuted) }
-                        Button(video ? "转语音" : "开视频") { setVideo(!video) }.disabled(share.active)
-                        Button("翻转") { camera.flip() }.disabled(!video || share.active)
-                    }
-                    HStack {
-                        Button(share.active ? "停止共享" : "共享本应用") {
-                            if share.active { share.stop() } else { share.start() }
-                        }.disabled(media.peerEndpoint.isEmpty || share.starting)
-                        Button("画中画") { pip.toggle() }.disabled(media.remotePreviewImage == nil)
-                    }
+        Group {
+            if media.active {
+                CallStage(state: display, action: perform) {
+                    CameraPreview(session: camera.session)
+                } extras: {
                     if media.peerEndpoint.isEmpty {
                         Button("重新呼叫") { media.announceDedicatedSignal(destination:host) }
                     }
                     if route.current != nil {
+                        Button("收起通话并关闭本机视频与共享") { dismiss() }
                         Button(route.waiting ? "等待接听" : "转到另一台设备") { route.move() }.disabled(route.waiting)
-                        Text(route.line).font(.caption)
                     }
-                    Button("挂断",role:.destructive) { end() }
-                } else {
-                    RelaySettings(relationship:store.relationshipId,safety:store.safetyNumber)
-                    Divider()
-                    Text("局域网直连")
-                    TextField("可选 · 对方局域网 IP",text:$host).keyboardType(.numbersAndPunctuation)
-                    HStack {
-                        Button("发起或接听语音") { begin(false) }
-                        Button("视频通话") { begin(true) }
-                    }.disabled(busy || route.waiting || route.incoming != nil || !store.bound || store.relationshipId.isEmpty || store.safetyNumber.isEmpty)
-                    if !store.bound { Text("请先绑定对方。") }
-                    Text(reason)
                 }
-            }.padding().buttonStyle(.bordered)
+                .overlay { PictureAnchor(pip:pip,frame:media.remotePreviewImage).allowsHitTesting(false) }
+            } else if route.current == nil && (route.incoming != nil || route.waiting) {
+                CallInvitation(peer:store.peerName, subtitle:route.line, english:store.language == .en,
+                               answer:route.incoming != nil ? { CallWake.shared.answer() } : nil) {
+                    if route.incoming != nil { route.reject() } else { Task { await route.hangUp() } }
+                }
+            } else {
+                ScrollView {
+                    VStack(spacing:15) {
+                        Text("同一局域网可直接呼叫。跨网络请先连接通话服务。加密尚未独立核验。").font(.footnote)
+                        RelaySettings(relationship:store.relationshipId,safety:store.safetyNumber)
+                        Divider()
+                        Text("局域网直连")
+                        TextField("可选 · 对方局域网 IP",text:$host).keyboardType(.numbersAndPunctuation)
+                        HStack {
+                            Button("发起或接听语音") { begin(false) }
+                            Button("视频通话") { begin(true) }
+                        }.disabled(busy || route.waiting || route.incoming != nil || !store.bound || store.relationshipId.isEmpty || store.safetyNumber.isEmpty)
+                        if !store.bound { Text("请先绑定对方。") }
+                        Text(reason)
+                    }.padding().buttonStyle(.bordered)
+                }
+            }
         }
-        .navigationTitle("私人通话")
+        .navigationTitle(media.active ? "" : "私人通话")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !media.active && route.waiting == false && route.incoming == nil {
+                ToolbarItem(placement:.cancellationAction) {
+                    Button(store.language == .en ? "Close" : "关闭") { dismiss() }
+                }
+            }
+        }
+        .toolbar(media.active || route.incoming != nil || route.waiting ? .hidden : .visible, for:.navigationBar)
+        .background((media.active ? Color.black : Color.clear).ignoresSafeArea())
+        .onAppear { if connected { connectedSince = Date() } }
+        .onChange(of: connected) { ready in
+            if ready && connectedSince == nil { connectedSince = Date() }
+        }
         .onChange(of:share.active) { active in
             if active { camera.stop() } else if video && media.active { camera.start() }
         }
@@ -84,6 +120,7 @@ struct TabletCall: View {
         }
         .onChange(of:media.active) { active in
             if !active {
+                connectedSince = nil
                 setVideo(false); pip.stop()
                 if share.active || share.starting { share.stop() }
             }
@@ -146,6 +183,7 @@ private struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     func makeUIView(context: Context) -> CameraPreviewView {
         let view = CameraPreviewView()
+        (view.layer as? AVCaptureVideoPreviewLayer)?.videoGravity = .resizeAspectFill
         (view.layer as? AVCaptureVideoPreviewLayer)?.session = session
         return view
     }

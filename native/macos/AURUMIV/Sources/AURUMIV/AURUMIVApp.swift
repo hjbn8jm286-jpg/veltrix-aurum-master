@@ -84,8 +84,7 @@ struct AURUMIVApp: App {
         }
 
         Window("AURUM IV · 互联网通话",id:"relay-settings") {
-            RelaySettings(relationship:store.bindingStatus.binding?.relationshipId ?? "",safety:store.safetyNumber)
-                .padding(24).frame(minWidth:440,minHeight:280)
+            RelayCallLobby().environmentObject(store)
                 .disabled(store.isLocked || !store.isBound)
         }
         // Dedicated native AVFoundation 1:1 private call window
@@ -95,7 +94,7 @@ struct AURUMIVApp: App {
                 .preferredColorScheme(store.preferredColorScheme)
                 .frame(minWidth: 680, minHeight: 480)
         }
-        .defaultSize(width: 780, height: 540)
+        .defaultSize(width: 960, height: 640)
     }
 }
 

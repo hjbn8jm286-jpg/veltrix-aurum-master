@@ -30,7 +30,7 @@ struct RootView: View {
                 Button("返回通话") { showCall = true }.buttonStyle(.borderedProminent)
             }
         }
-        .sheet(isPresented:$showCall) {
+        .fullScreenCover(isPresented:$showCall) {
             NavigationStack { TabletCall().environmentObject(store) }
         }
     }
@@ -59,7 +59,7 @@ struct RootView: View {
         case .chat: ChatView()
         case .letters: LettersView()
         case .memory: MemoryView()
-        case .me: MeView()
+        case .me: MeView(showCall:$showCall)
         }
     }
 }
@@ -512,6 +512,7 @@ struct IOSConstellationCanvas: View {
 }
 
 struct MeView: View {
+    @Binding var showCall: Bool
     @EnvironmentObject private var store: AppStore
     var body: some View {
         List {
@@ -540,7 +541,7 @@ struct MeView: View {
                 }
             }
             Section("本地网络") {
-                NavigationLink("私人语音、视频与屏幕共享") { TabletCall() }
+                Button("私人语音、视频与屏幕共享") { showCall = true }
             }
             Section(store.language == .en ? "Quiet and privacy" : "免打扰与隐私") {
                 Picker(store.language == .en ? "Language" : "界面语言", selection: Binding(
