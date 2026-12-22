@@ -46,6 +46,17 @@ final class DeviceSync: ObservableObject {
 
     private(set) weak var relay: AurumZeroPythonRelay?
 
+    private weak var desk: OperaEngine?
+    private var deskOnly = false
+    private var invitationTimer: Task<Void,Never>?
+    var onDeskChange: (() -> Void)?
+    init(workspace: Bool) { deskOnly = workspace }
+    func bindDesk(_ engine: OperaEngine) {
+        guard deskOnly else { return }
+        if desk !== engine { stop(); desk = engine }
+    }
+    private var prefix: String { deskOnly ? "AURUM-DESK1" : "AURUM92" }
+
     init(_ relay:AurumZeroPythonRelay) { self.relay = relay }
 
     private static func parameters(_ key:String) -> NWParameters {
@@ -61,6 +72,7 @@ final class DeviceSync: ObservableObject {
     }
 
     func stop(_ message:String = "已停止") {
+        invitationTimer?.cancel()
         token = UUID()
         worker?.cancel()
         timeout?.cancel()
@@ -103,7 +115,7 @@ final class DeviceSync: ObservableObject {
                     guard let self, self.token == current else { return }
                     switch state {
                     case .ready:
-                        self.invitation = "AURUM92|" + name + "|" + self.key
+                        self.invitation = self.prefix + "|" + name + "|" + self.key
                         self.status = "等待另一台设备加入"
                     case .failed: self.stop("无法监听，请检查本地网络权限")
                     default: break
@@ -117,13 +129,23 @@ final class DeviceSync: ObservableObject {
                 }
             }
             server.start(queue:.main)
+            if deskOnly {
+                invitationTimer = Task { [weak self] in
+                    do { try await Task.sleep(nanoseconds:600_000_000_000) } catch { return }
+                    guard let self, self.token == current else { return }
+                    self.invitation = ""
+                    self.listener?.cancel()
+                    self.listener = nil
+                    if self.link == nil { self.stop("同步码已过期，请重新生成") }
+                }
+            }
         } catch { stop("无法启动设备同步") }
     }
 
     func join(_ raw:String, loopback:NWEndpoint.Port? = nil, direct:NWEndpoint? = nil) {
         stop()
         let parts = raw.trimmingCharacters(in:.whitespacesAndNewlines).components(separatedBy:"|")
-        guard parts.count == 3, parts[0] == "AURUM92", parts[1].hasPrefix("Aurum-"),
+        guard parts.count == 3, parts[0] == prefix, parts[1].hasPrefix("Aurum-"),
               parts[1].utf8.count == 18, Data(base64Encoded:parts[2])?.count == 32 else {
             status = "同步码格式不正确"
             return
@@ -179,7 +201,8 @@ final class DeviceSync: ObservableObject {
         worker?.cancel()
         link = nil
         connection.cancel()
-        status = "同步中断，请检查网络、同步码及附件。等待重新连接"
+        if deskOnly && listener == nil && endpoint == nil { stop("连接已结束，请重新生成同步码"); return }
+        status = deskOnly ? "工作同步中断，请检查网络和同步码。" : "同步中断，请检查网络、同步码及附件。等待重新连接"
         if endpoint != nil {
             reconnect = Task { [weak self] in
                 do { try await Task.sleep(nanoseconds:3_000_000_000) } catch { return }
@@ -277,7 +300,38 @@ final class DeviceSync: ObservableObject {
         try await send(Data([1]),c)
     }
 
+    private func runDesk(_ c:NWConnection,initiator:Bool) async throws {
+        var previous:Data?
+        let limit = 16 * 1024 * 1024
+        func publish() async throws {
+            guard let desk else { throw Failure.stopped }
+            let data = try desk.deskPayload()
+            guard data.count <= limit else { throw Failure.frame }
+            try await send(previous == data ? Data([0]) : data,c)
+            previous = data
+        }
+        func consume() async throws {
+            let packet = try await receive(c,limit:limit)
+            guard link === c,let desk else { throw Failure.stopped }
+            if packet == Data([0]) { return }
+            let count = try desk.applyDesk(packet)
+            if count > 0 { applied += count; onDeskChange?() }
+        }
+        while link === c {
+            try Task.checkCancellation()
+            if initiator { try await publish(); try await consume() }
+            else { try await consume(); try await publish() }
+            lastSync = Date()
+            status = "工作空间已连接 · 自动同步中"
+            if initiator { try await Task.sleep(nanoseconds:2_000_000_000) }
+        }
+    }
+
     private func run(_ connection:NWConnection,initiator:Bool) async throws {
+        if deskOnly {
+            try await runDesk(connection,initiator:initiator)
+            return
+        }
         var previous:String?
         status = "设备已连接，正在同步"
         while link === connection {
@@ -423,6 +477,72 @@ private struct DeviceInbox:View {
         .fileExporter(isPresented:$exporting,document:output,contentType:.data,defaultFilename:name) { result in
             output = nil
             if case .failure = result { hint = "没有导出文件" }
+        }
+    }
+}
+
+public struct DeskSyncButton: View {
+    let engine: OperaEngine?
+    let refresh: () -> Void
+    @StateObject private var sync = DeviceSync(workspace:true)
+    @State private var showing = false
+    @State private var address = ""
+    @State private var code = ""
+    @Environment(\.scenePhase) private var phase
+    public init(engine:OperaEngine?, refresh:@escaping () -> Void) {
+        self.engine = engine
+        self.refresh = refresh
+    }
+    public var body: some View {
+        Button { showing = true } label: {
+            Label(sync.active ? sync.status : "同步工作空间",systemImage:"arrow.triangle.2.circlepath")
+        }.disabled(engine == nil)
+        .accessibilityIdentifier("desk.sync")
+        .onDisappear { sync.stop(); code = "" }
+        .onChange(of:phase) { if $0 == .background { sync.stop(); code = "" } }
+        .sheet(isPresented:$showing) {
+            VStack(alignment:.leading,spacing:16) {
+                HStack {
+                    Text("同步工作空间").font(.title2.bold())
+                    Spacer()
+                    Button("关闭") { showing = false }
+                }
+                Text("仅与自己的设备配对。两端在同一局域网时，自动合并本机笔记、文档、任务和纪要，包括删除操作。不同步私人资料。")
+                Text("同一记录同时编辑时只保留一个版本，请避免同时修改。关闭此面板后继续同步，退出工作空间或转入后台即停止。").font(.callout).foregroundStyle(.secondary)
+                if let engine {
+                    if sync.active {
+                        if !sync.invitation.isEmpty {
+                            Text("同步码 10 分钟内有效，仅限自己的另一台设备").font(.headline)
+                            Text(sync.invitation).font(.callout.monospaced()).textSelection(.enabled)
+                            ShareLink(item:sync.invitation) { Label("分享同步码",systemImage:"square.and.arrow.up") }
+                            if let ip = AurumCallMediaBridge.primaryLANAddress(), let port = sync.port {
+                                Text("手动连接地址  \(ip):\(port.rawValue)").font(.caption).textSelection(.enabled)
+                            }
+                        }
+                        Button("停止同步",role:.destructive) { sync.stop() }
+                    } else {
+                        Button("生成同步码") {
+                            sync.bindDesk(engine)
+                            sync.onDeskChange = refresh
+                            sync.host()
+                        }.buttonStyle(AurumPrimary())
+                        Divider()
+                        TextField("粘贴另一台设备的同步码",text:$code).textFieldStyle(.roundedBorder)
+                        TextField("手动连接地址（自动发现失败时填写）",text:$address).textFieldStyle(.roundedBorder)
+                        Button("加入同步") {
+                            sync.bindDesk(engine)
+                            sync.onDeskChange = refresh
+                            sync.join(code,direct:DeviceSync.directEndpoint(address))
+                            code = ""
+                        }.disabled(code.isEmpty || (!address.isEmpty && DeviceSync.directEndpoint(address) == nil))
+                    }
+                }
+                Text(sync.status).foregroundStyle(.secondary)
+            }.padding(24)
+            #if os(macOS)
+            .frame(width:470)
+            #endif
+            .onDisappear { code = ""; address = "" }
         }
     }
 }

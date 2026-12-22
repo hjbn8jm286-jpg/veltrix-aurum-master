@@ -39,6 +39,7 @@ struct OperaWorkspaceView: View {
                 .listStyle(.sidebar)
 
                 Divider()
+                DeskSyncButton(engine:store.operaEngine) { store.reloadOperaWorkspace() }.padding(8)
                 Button("切换空间") {
                     store.returnToModeChooser()
                 }
@@ -466,7 +467,7 @@ private struct Desk: View {
             }
             Divider()
             HStack {
-                Label("仅保存在这台设备",systemImage:"lock").font(.caption).foregroundStyle(.secondary)
+                Text("本机资料").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("协作工具（模拟）") { tools = true }.font(.caption)
             }

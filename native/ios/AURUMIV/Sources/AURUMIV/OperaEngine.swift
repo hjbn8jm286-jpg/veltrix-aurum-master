@@ -21,6 +21,7 @@ public final class OperaEngine: @unchecked Sendable {
         public var inviteToken: String
         public var refuseComm: Bool
         public var devices: [String]
+        var deskVersions: [String:DeskVersion] = [:]
         public var works: [AurumOperaWorkItem]
         public var docs: [AurumOperaDocItem]
         public var tasks: [AurumOperaTaskItem]
@@ -75,6 +76,7 @@ public final class OperaEngine: @unchecked Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
+            case deskVersions
             case vid, displayName, relPhase, bound, peerVid, peerName, domainId, inviteToken
             case refuseComm, devices, works, docs, tasks, meetId, meetState, congressCheck
             case vtxState, vtxReserved, vtxSettled, contractId, contractState
@@ -83,6 +85,7 @@ public final class OperaEngine: @unchecked Sendable {
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            deskVersions = try c.decodeIfPresent([String:DeskVersion].self,forKey:.deskVersions) ?? [:]
             vid = try c.decode(String.self, forKey: .vid)
             displayName = try c.decode(String.self, forKey: .displayName)
             relPhase = try c.decode(String.self, forKey: .relPhase)
@@ -970,6 +973,81 @@ public final class OperaEngine: @unchecked Sendable {
         if state.lastLines.count > 200 { state.lastLines = Array(state.lastLines.prefix(200)) }
     }
 
+    struct DeskVersion: Codable, Equatable, Comparable, Sendable {
+        let revision: Int
+        let writer: String
+        let deleted: Bool
+        static func < (l: Self, r: Self) -> Bool {
+            if l.revision != r.revision { return l.revision < r.revision }
+            if l.deleted != r.deleted { return r.deleted }
+            return l.writer < r.writer
+        }
+    }
+
+    private struct DeskPacket: Codable {
+        var versions: [String:DeskVersion]
+        var notes: [AurumOperaWorkItem]
+        var docs: [AurumOperaDocItem]
+        var tasks: [AurumOperaTaskItem]
+        init(_ s: Snapshot) {
+            versions = s.deskVersions
+            notes = s.works.filter { $0.id.hasPrefix("local-") && ["note","minutes"].contains($0.kind) }
+            docs = s.docs.filter { $0.id.hasPrefix("local-") && !$0.revoked }
+            tasks = s.tasks.filter { $0.id.hasPrefix("local-") }
+            let live = Set(notes.map(\.id) + docs.map(\.id) + tasks.map(\.id))
+            versions = versions.filter { $0.value.deleted || live.contains($0.key) }
+            for id in live where versions[id] == nil {
+                versions[id] = DeskVersion(revision:0,writer:s.vid,deleted:false)
+            }
+        }
+    }
+
+    func deskPayload() throws -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(DeskPacket(state))
+    }
+
+    func applyDesk(_ data:Data) throws -> Int {
+        let packet = try JSONDecoder().decode(DeskPacket.self,from:data)
+        let ids = packet.notes.map(\.id) + packet.docs.map(\.id) + packet.tasks.map(\.id)
+        let live = Set(ids)
+        guard packet.versions.count <= 50000, ids.count == live.count,
+              live == Set(packet.versions.filter { !$0.value.deleted }.keys),
+              packet.notes.allSatisfy({ ["note","minutes"].contains($0.kind) }),
+              packet.docs.allSatisfy({ !$0.revoked }),
+              packet.tasks.allSatisfy({ ["open","running","confirmed"].contains($0.status) }),
+              packet.versions.allSatisfy({ id, v in
+                  id.hasPrefix("local-") && UUID(uuidString:String(id.dropFirst(6))) != nil &&
+                  v.revision >= 0 && v.revision < Int.max/2 && v.writer.utf8.count <= 80
+              }) else { throw CocoaError(.fileReadCorruptFile) }
+        lock.lock()
+        defer { lock.unlock() }
+        let current = DeskPacket(state)
+        let changed = Set(packet.versions.compactMap { id,v -> String? in
+            if let old = current.versions[id], old >= v { return nil }
+            return id
+        })
+        if changed.isEmpty { return 0 }
+        guard let disk = Self.loadSealed(stateURL,passphrase:sealPassphrase),disk == state,
+              !disk.docs.contains(where:{ $0.revoked && changed.contains($0.id) }) else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        var next = disk
+        next.works.removeAll { changed.contains($0.id) }
+        next.docs.removeAll { changed.contains($0.id) }
+        next.tasks.removeAll { changed.contains($0.id) }
+        next.works.insert(contentsOf:packet.notes.filter { changed.contains($0.id) },at:0)
+        next.docs.insert(contentsOf:packet.docs.filter { changed.contains($0.id) },at:0)
+        next.tasks.insert(contentsOf:packet.tasks.filter { changed.contains($0.id) },at:0)
+        for id in changed { next.deskVersions[id] = packet.versions[id] }
+        try Self.saveSealed(next,to:stateURL,passphrase:sealPassphrase)
+        state = next
+        return changed.count
+    }
+
     /// Local entries never establish a peer, send invitations, or change shared records.
     @discardableResult
     public func saveLocal(_ tab: AurumOperaTab, id: String? = nil, title: String = "",
@@ -1011,6 +1089,8 @@ public final class OperaEngine: @unchecked Sendable {
             } else { throw invalid }
         case .me: throw invalid
         }
+        let revision = (disk.deskVersions[key]?.revision ?? 0) + 1
+        next.deskVersions[key] = DeskVersion(revision:revision,writer:disk.vid,deleted:remove)
         try Self.saveSealed(next, to:stateURL, passphrase:sealPassphrase)
         state = next
         return key

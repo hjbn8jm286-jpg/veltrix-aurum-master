@@ -18,6 +18,7 @@ struct OperaWorkspaceView: View {
                 .tag(tab)
             }
         }
+        .safeAreaInset(edge:.top) { DeskSyncButton(engine:store.operaEngine) { store.reloadOperaWorkspace() }.padding(8) }
         .tint(AurumTheme.gold)
         .background(AurumTheme.obsidian.ignoresSafeArea())
     }
@@ -355,7 +356,7 @@ private struct Desk: View {
             }
             Divider()
             HStack {
-                Label("仅保存在这台设备",systemImage:"lock").font(.caption).foregroundStyle(.secondary)
+                Text("本机资料").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("协作工具（模拟）") { tools = true }.font(.caption)
             }
