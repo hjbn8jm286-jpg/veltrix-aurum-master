@@ -189,8 +189,16 @@ public final class AurumH264Encoder {
         configuredFPS = 0
     }
 
-    public func encode(_ pixels: CVPixelBuffer, time: CMTime, framesPerSecond: Int = 30, bitRateLimit: Int? = nil) -> Data? {
+    public func encode(_ pixels: CVPixelBuffer, time: CMTime, framesPerSecond: Int = 30, bitRateLimit: Int? = nil, forceKeyFrame: Bool = false) -> Data? {
         let size = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
+        // Avoid tearing down the reference chain on every AIMD bitrate update.
+        if let session, dimensions == size, configuredFPS == framesPerSecond,
+           configuredLimit != nil, let limit = bitRateLimit, limit != configuredLimit,
+           limit > 0, limit <= 1_600_000,
+           VTSessionSetProperty(session, key:kVTCompressionPropertyKey_AverageBitRate,
+                                value:limit as CFNumber) == noErr {
+            configuredLimit = limit
+        }
         if session == nil || dimensions != size || configuredFPS != framesPerSecond || configuredLimit != bitRateLimit {
             reset()
             var created: VTCompressionSession?
@@ -240,7 +248,7 @@ public final class AurumH264Encoder {
             imageBuffer: pixels,
             presentationTimeStamp: time,
             duration: .invalid,
-            frameProperties: nil,
+            frameProperties: forceKeyFrame ? [kVTEncodeFrameOptionKey_ForceKeyFrame:true] as CFDictionary : nil,
             infoFlagsOut: nil
         ) { status, _, sample in
             guard status == noErr,

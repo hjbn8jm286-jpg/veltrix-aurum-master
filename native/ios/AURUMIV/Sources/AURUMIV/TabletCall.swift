@@ -223,6 +223,7 @@ private final class TabletCamera: NSObject, ObservableObject, AVCaptureVideoData
                 output.setSampleBufferDelegate(self,queue:queue)
                 if session.canAddOutput(output) { session.addOutput(output) }
                 session.commitConfiguration()
+                CallCameraTiming.preferThirty(device)
                 session.startRunning()
                 let running = session.isRunning && !session.outputs.isEmpty
                 Task { @MainActor in self.note = running ? "" : "视频未启动" }
@@ -240,11 +241,11 @@ private final class TabletCamera: NSObject, ObservableObject, AVCaptureVideoData
         }
     }
     func captureOutput(_ output:AVCaptureOutput,didOutput sample:CMSampleBuffer,from connection:AVCaptureConnection) {
-        let now = CACurrentMediaTime()
+        let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         guard let source = CMSampleBufferGetImageBuffer(sample),
-              let slot = budget.reserve(screen:false,elapsed:now-last) else { return }
+              let slot = budget.reserve(screen:false,elapsed:CallCameraTiming.elapsed(now,after:last)) else { return }
         last = now
-        guard let image = slot.scale(source),let bytes = encoder.encode(image,time:CMSampleBufferGetPresentationTimeStamp(sample),framesPerSecond:slot.fps,bitRateLimit:slot.bitRateLimit)
+        guard let image = slot.scale(source),let bytes = encoder.encode(image,time:CMSampleBufferGetPresentationTimeStamp(sample),framesPerSecond:slot.fps,bitRateLimit:slot.bitRateLimit,forceKeyFrame:slot.forceKeyFrame)
         else { budget.finish(slot,success:false); return }
         Task { @MainActor in AurumCallMediaBridge.shared.sendEncodedVideoFrame(bytes,slot:slot) }
     }

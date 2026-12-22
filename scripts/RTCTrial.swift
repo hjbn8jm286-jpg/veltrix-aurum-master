@@ -8,7 +8,84 @@ import UIKit
 @testable import AURUMCore
 #endif
 
+// Explicit real-camera mode only. Capture stays in memory, with no audio input.
+private final class TrialNoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
+}
+
+private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    let session = AVCaptureSession()
+    let queue = DispatchQueue(label:"aurum.test.camera")
+    let encoder = AurumH264Encoder()
+    let bridge: AurumCallMediaBridge
+    var last = 0.0
+    var dimensions = ""
+    init(_ bridge: AurumCallMediaBridge) { self.bridge = bridge }
+
+    func prepare() async throws {
+        guard await AVCaptureDevice.requestAccess(for:.video) else { throw URLError(.noPermissionsToReadFile) }
+        try await withCheckedThrowingContinuation { (result:CheckedContinuation<Void,Error>) in
+            queue.async { [self] in
+                #if os(iOS)
+                let device = AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:.front)
+                #else
+                let device = AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:.unspecified)
+                #endif
+                let output = AVCaptureVideoDataOutput()
+                guard let device, let input = try? AVCaptureDeviceInput(device:device),
+                      session.canAddInput(input) else { result.resume(throwing:URLError(.resourceUnavailable));return }
+                session.addInput(input)
+                if session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
+                else if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
+                guard session.canAddOutput(output) else { result.resume(throwing:URLError(.cannotLoadFromNetwork));return }
+                output.alwaysDiscardsLateVideoFrames = true
+                output.setSampleBufferDelegate(self,queue:queue)
+                session.addOutput(output)
+                CallCameraTiming.preferThirty(device)
+                session.startRunning()
+                if session.isRunning { result.resume() }
+                else { result.resume(throwing:URLError(.resourceUnavailable)) }
+            }
+        }
+    }
+    func stop() { queue.async { [self] in session.stopRunning();encoder.reset() } }
+    func captureOutput(_ output:AVCaptureOutput,didOutput sample:CMSampleBuffer,from connection:AVCaptureConnection) {
+        let now = CMSampleBufferGetPresentationTimeStamp(sample)
+        guard let source = CMSampleBufferGetImageBuffer(sample) else { return }
+        if dimensions.isEmpty {
+            dimensions = "\(CVPixelBufferGetWidth(source))x\(CVPixelBufferGetHeight(source))"
+            let size = dimensions
+            Task { @MainActor in RelayTrial.captureSize = size }
+        }
+        let budget = bridge.videoBudget
+        guard let slot = budget.reserve(screen:false,elapsed:CallCameraTiming.elapsed(now.seconds,after:last)) else { return }
+        last = now.seconds
+        guard let pixels = slot.scale(source),
+              let data = encoder.encode(pixels,time:now,framesPerSecond:slot.fps,
+                  bitRateLimit:slot.bitRateLimit,forceKeyFrame:slot.forceKeyFrame) else {
+            budget.finish(slot,success:false);return
+        }
+        Task { @MainActor [bridge] in bridge.sendEncodedVideoFrame(data,slot:slot) }
+    }
+}
+
 @MainActor final class RelayTrial {
+    static var captureSize = ""
+    private var camera: TrialCamera?
+    var interruptSession: URLSession?
+    var verifyResume: Bool { ProcessInfo.processInfo.environment["AURUM_TEST_RESUME"] == "1" }
+
+    var real: Bool { ProcessInfo.processInfo.environment["AURUM_TEST_CAMERA"] == "1" }
+    func prepare() async throws {
+        guard real else { return }
+        let source = TrialCamera(bridge)
+        camera = source
+        try await source.prepare()
+    }
+    func finishCapture() { camera?.stop(); camera = nil }
+
     let route = InternetCall()
     let bridge = AurumCallMediaBridge()
     static func mark(_ stage:String) {
@@ -52,7 +129,16 @@ import UIKit
         route.relayOnly = env["FORCE"] == "turn" || route.preferDatagrams
         route.allowRTC = env["FORCE"] != "wss"
         bridge.setMuted(true)
-        let session:URLSession?=nil
+        if verifyResume && key == "AURUM_LAB_B" {
+            guard url.host == "rtc.aurumiv.com" && url.scheme == "wss" else { throw URLError(.badURL) }
+            let config = URLSessionConfiguration.ephemeral
+            config.httpShouldSetCookies = false
+            config.urlCredentialStorage = nil
+            config.waitsForConnectivity = true
+            config.timeoutIntervalForRequest = 30
+            interruptSession = URLSession(configuration:config,delegate:TrialNoRedirect(),delegateQueue:nil)
+        }
+        let session = interruptSession
         try route.connect(url:url,token:token,relationship:"synthetic",safety:secret,media:bridge,session:session)
     }
     func until(_ condition:()->Bool) async throws {
@@ -78,6 +164,7 @@ import UIKit
                 try? await Task.sleep(until:next,clock:.continuous)
             }
         }
+        if real { return }
         video = Task { [bridge] in
             let encoder = AurumH264Encoder()
             let start = ContinuousClock.now
@@ -90,7 +177,7 @@ import UIKit
                     let stride = CVPixelBufferGetBytesPerRow(image)
                     memset(CVPixelBufferGetBaseAddress(image)!.advanced(by:stride*(n%1080)),Int32(n%255),stride)
                     CVPixelBufferUnlockBaseAddress(image,[])
-                    if let pixels = slot.scale(image),let frame = encoder.encode(pixels,time:CMTime(value:Int64(n),timescale:30),framesPerSecond:slot.fps,bitRateLimit:slot.bitRateLimit) {
+                    if let pixels = slot.scale(image),let frame = encoder.encode(pixels,time:CMTime(value:Int64(n),timescale:30),framesPerSecond:slot.fps,bitRateLimit:slot.bitRateLimit,forceKeyFrame:slot.forceKeyFrame) {
                         bridge.sendEncodedVideoFrame(frame,slot:slot)
                     } else { bridge.videoBudget.finish(slot,success:false) }
                 }
@@ -110,6 +197,8 @@ import UIKit
         Self.mark("launch")
         let status = route.$line.sink { Self.mark($0) }
         defer { status.cancel() }
+        defer { finishCapture() }
+        try await prepare()
         try open("AURUM_LAB_C")
         try await until { route.incoming != nil }
         try await Task.sleep(for:.seconds(1))
@@ -121,7 +210,7 @@ import UIKit
         let start = ContinuousClock.now
         all = 0; decoded = 0; mid = 0; low = 0; worst = .zero; last = start
         let baseRTC = route.rtcVideo, baseWSS = route.wssVideo, baseUDP = route.udpVideo
-        for _ in 0..<225 {
+        for _ in 0..<(real ? 660 : 225) {
             let path = monitor.currentPath
             let access = path.usesInterfaceType(.cellular) ? "cellular" : (path.usesInterfaceType(.wifi) ? "wifi" : "other")
             worst = max(worst,(last ?? start).duration(to:.now))
@@ -132,7 +221,7 @@ import UIKit
         #if os(iOS)
         let output = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("rtc-result.json")
         let elapsed = start.duration(to:.now).components
-        let stats: [String:Any] = ["firstFrameMS":firstFrameMS,"firstFullMS":firstFullMS,"total":all,"full":decoded,"mid":mid,"low":low,
+        let stats: [String:Any] = ["source":Self.captureSize,"firstFrameMS":firstFrameMS,"firstFullMS":firstFullMS,"total":all,"full":decoded,"mid":mid,"low":low,
             "seconds":Double(elapsed.seconds)+Double(elapsed.attoseconds)/1e18,
             "gap":Double(worst.components.seconds)+Double(worst.components.attoseconds)/1e18]
         try JSONSerialization.data(withJSONObject:stats).write(to:output,options:.atomic)
@@ -147,6 +236,8 @@ import UIKit
     @MainActor static func main() async throws {
         if ProcessInfo.processInfo.environment["AURUM_TEST_TABLET_ONLY"] == "1" {
             let caller = RelayTrial()
+            defer { caller.finishCapture() }
+            try await caller.prepare()
             try caller.open("AURUM_LAB_B")
             try await caller.until { caller.route.online }
             caller.route.dial()
@@ -157,16 +248,30 @@ import UIKit
             caller.worst = .zero
             let start = ContinuousClock.now
             caller.last = start
-            for i in 1...180 {
+            let original = caller.route.current
+            var restored = false
+            for i in 1...(caller.verifyResume ? 120 : (caller.real ? 600 : 180)) {
                 try await Task.sleep(until:start + .seconds(i),clock:.continuous)
                 guard caller.bridge.active else {throw URLError(.networkConnectionLost)}
                 caller.worst = max(caller.worst,(caller.last ?? start).duration(to:.now))
+                if i == 20, let session = caller.interruptSession {
+                    let tasks = await session.allTasks
+                    guard let socket = tasks.compactMap({$0 as? URLSessionWebSocketTask}).first else {
+                        throw URLError(.cannotFindHost)
+                    }
+                    socket.cancel(with:.goingAway,reason:nil)
+                    print("test signal interruption",i)
+                }
+                if caller.verifyResume && !restored && caller.route.line.contains("已恢复") {
+                    restored = original != nil && original == caller.route.current
+                    print("resumed same call",restored,"at",i)
+                }
                 if i % 10 == 0 {
                     print("elapsed",i,"frames",caller.all,"1080",caller.decoded,"720",caller.mid,"480",caller.low,"gap",caller.worst,"rtc",caller.route.rtcVideo,"udp",caller.route.udpVideo,"wss",caller.route.wssVideo,caller.bridge.qualityLine)
                     fflush(stdout)
                 }
             }
-            print("firstFrameMS",caller.firstFrameMS,"firstFullMS",caller.firstFullMS)
+            print("source",RelayTrial.captureSize,"firstFrameMS",caller.firstFrameMS,"firstFullMS",caller.firstFullMS)
             await caller.route.hangUp()
             await caller.route.disconnect()
             return

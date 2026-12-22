@@ -1,12 +1,33 @@
 import Foundation
 
 import CoreImage
+import AVFoundation
+
+public enum CallCameraTiming {
+    // Session presets may allow the exposure controller to choose 25 Hz in low light.
+    public static func preferThirty(_ device: AVCaptureDevice) {
+        do { try device.lockForConfiguration() } catch { return }
+        defer { device.unlockForConfiguration() }
+        let frame = CMTime(value:1,timescale:30)
+        guard device.activeFormat.videoSupportedFrameRateRanges.contains(where: {
+            CMTimeCompare($0.minFrameDuration,frame) <= 0 && CMTimeCompare(frame,$0.maxFrameDuration) <= 0
+        }) else { return }
+        device.activeVideoMinFrameDuration = frame
+        device.activeVideoMaxFrameDuration = frame
+    }
+
+    public static func elapsed(_ pts: Double, after last: Double) -> Double {
+        guard last > 0, pts.isFinite, pts > last else { return .infinity }
+        return pts - last
+    }
+}
 
 /// One outstanding frame, with independent link and encoder limits.
 public final class CallVideoBudget: @unchecked Sendable {
     public struct Slot: Sendable {
         fileprivate let id = UUID()
         fileprivate let start = ContinuousClock.now
+        public let forceKeyFrame: Bool
         public let fps: Int
         public let height: Int
         public let bitRateLimit: Int?
@@ -15,6 +36,9 @@ public final class CallVideoBudget: @unchecked Sendable {
     private var connected = false
     private var screen = false
     private var busy: UUID?
+    private var refreshPending = true
+    private var lastRefresh: ContinuousClock.Instant?
+    func requestRefresh() { lock.withLock { refreshPending = true } }
     private var fps = 30
     private var good = 0
     private var constrained = false
@@ -107,7 +131,7 @@ public final class CallVideoBudget: @unchecked Sendable {
 
     func configure(connected: Bool, screen: Bool) {
         lock.withLock {
-            if !connected || self.screen != screen { busy = nil; carry = 0; slow = 0 }
+            if !connected || self.screen != screen { refreshPending = true; lastRefresh = nil; busy = nil; carry = 0; slow = 0 }
             if !connected { fps = 30; good = 0; local = 0; link = constrained ? 2 : 0; fast = 0; stable = 0; clean = 0 }
             self.connected = connected
             self.screen = screen
@@ -125,7 +149,11 @@ public final class CallVideoBudget: @unchecked Sendable {
             guard elapsed + carry >= 0.94 * period else {return nil}
             // Preserve fractional time when a 30 Hz camera feeds the 24 fps tier.
             carry = elapsed <= period * 2 && rate == 24 ? max(0,elapsed + carry - period) : 0
-            let slot = Slot(fps: min(fps,[30,24,15][link]), height: target,
+            // Coalesce rapid route changes without losing a request made mid-encode.
+            let now = ContinuousClock.now
+            let refresh = refreshPending && (lastRefresh.map { $0.duration(to:now) >= .milliseconds(240) } ?? true)
+            if refresh { refreshPending = false; lastRefresh = now }
+            let slot = Slot(forceKeyFrame:refresh, fps: min(fps,[30,24,15][link]), height: target,
                             bitRateLimit: constrained ? min(ceiling / 160_000 * 160_000,[1_600_000,900_000,420_000][max(link,local)]) : nil)
             busy = slot.id
             return slot
@@ -138,6 +166,7 @@ public final class CallVideoBudget: @unchecked Sendable {
         lock.withLock {
             guard busy == slot.id else { return }
             busy = nil
+            if !success { refreshPending = true }
             let duration = elapsed ?? slot.start.duration(to: .now)
             slow = duration > .milliseconds(50) ? slow + 1 : 0
             if !success || duration > .milliseconds(120) || slow >= 2 {

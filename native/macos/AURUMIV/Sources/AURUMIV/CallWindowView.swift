@@ -335,6 +335,7 @@ final class CameraContainerView: NSView, AVCaptureVideoDataOutputSampleBufferDel
                 }
             }
             session.commitConfiguration()
+            if currentInput === input { CallCameraTiming.preferThirty(device) }
             appliedPosition = preferredPosition
 
             if previewLayer == nil {
@@ -381,6 +382,7 @@ final class CameraContainerView: NSView, AVCaptureVideoDataOutputSampleBufferDel
             session.addInput(input)
             currentInput = input
             session.commitConfiguration()
+            if currentInput === input { CallCameraTiming.preferThirty(device) }
             appliedPosition = preferredPosition
             videoQueue.sync { h264Encoder.reset() }
             let pos = device.position == .back ? "back" : (device.position == .front ? "front" : "external")
@@ -395,11 +397,11 @@ final class CameraContainerView: NSView, AVCaptureVideoDataOutputSampleBufferDel
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        let now = CFAbsoluteTimeGetCurrent()
+        let now = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer),
-              let slot = videoBudget.reserve(screen: false, elapsed: now - lastVideoSendAt) else { return }
+              let slot = videoBudget.reserve(screen: false, elapsed: CallCameraTiming.elapsed(now,after:lastVideoSendAt)) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        guard let scaled = slot.scale(pixels), let packet = h264Encoder.encode(scaled, time: pts, framesPerSecond: slot.fps, bitRateLimit: slot.bitRateLimit) else {
+        guard let scaled = slot.scale(pixels), let packet = h264Encoder.encode(scaled, time: pts, framesPerSecond: slot.fps, bitRateLimit: slot.bitRateLimit, forceKeyFrame: slot.forceKeyFrame) else {
             videoBudget.finish(slot, success: false)
             return
         }

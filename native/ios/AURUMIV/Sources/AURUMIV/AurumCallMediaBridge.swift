@@ -779,6 +779,7 @@ public final class AurumCallMediaBridge: ObservableObject {
         guard active, internet != nil else {return}
         link = CallLink()
         qualityLine = ""
+        videoBudget.requestRefresh()
         if wasRelay && isRelay {
             videoBudget.resetBaseline()
         } else {
@@ -790,6 +791,7 @@ public final class AurumCallMediaBridge: ObservableObject {
         guard let transport, internet != nil else { return }
         voice.reset()
         h264Decoder.reset()
+        videoBudget.requestRefresh()
         monitorLink(transport)
         statusLine = "对方已切换设备"
     }

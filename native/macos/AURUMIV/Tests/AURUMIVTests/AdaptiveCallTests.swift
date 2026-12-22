@@ -44,6 +44,46 @@ final class AdaptiveCallTests: XCTestCase {
         XCTAssertFalse(r.slowTCPRetry(attempt:1,forced:true,rtt:0.7,at:t + .seconds(30)))
     }
 
+    func testNewCameraClockDoesNotStallOnOldTimestamp() {
+        XCTAssertTrue(CallCameraTiming.elapsed(0.04, after:987).isInfinite)
+        XCTAssertTrue(CallCameraTiming.elapsed(0.01, after:0).isInfinite)
+        XCTAssertEqual(CallCameraTiming.elapsed(9.04,after:9),0.04,accuracy:0.0001)
+    }
+
+    func testRouteRefreshSurvivesOutstandingFrameAndIsCoalesced() throws {
+        let budget = CallVideoBudget()
+        budget.configure(connected:true,screen:false)
+        let first = try XCTUnwrap(budget.reserve(screen:false,elapsed:1))
+        XCTAssertTrue(first.forceKeyFrame)
+        budget.requestRefresh()
+        XCTAssertNil(budget.reserve(screen:false,elapsed:1))
+        budget.finish(first,success:true,elapsed:.milliseconds(8))
+        let next = try XCTUnwrap(budget.reserve(screen:false,elapsed:1))
+        XCTAssertFalse(next.forceKeyFrame)
+        budget.finish(next,success:true,elapsed:.milliseconds(8))
+        Thread.sleep(forTimeInterval:0.26)
+        let refresh = try XCTUnwrap(budget.reserve(screen:false,elapsed:1))
+        XCTAssertTrue(refresh.forceKeyFrame)
+        budget.finish(refresh,success:true,elapsed:.milliseconds(8))
+        XCTAssertFalse(try XCTUnwrap(budget.reserve(screen:false,elapsed:1)).forceKeyFrame)
+    }
+
+    func testFreshDecoderCanStartAtRequestedRefresh() throws {
+        var source: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil,1280,720,kCVPixelFormatType_32BGRA,nil,&source),0)
+        let input = try XCTUnwrap(source)
+        let encoder = AurumH264Encoder()
+        for i in 0...5 {
+            let data = try XCTUnwrap(encoder.encode(input,time:CMTime(value:Int64(i),timescale:30),
+                bitRateLimit:i < 2 ? 800_000 : 640_000,forceKeyFrame:i == 5))
+            if i == 5 {
+                let fresh = AurumH264Decoder()
+                let decoded = try XCTUnwrap(fresh.decode(data))
+                XCTAssertEqual(CVPixelBufferGetWidth(decoded),1280)
+            }
+        }
+    }
+
     func testRapidClimbRequiresCleanDatagramFeedback() {
         let b = CallVideoBudget()
         b.configure(connected:true,screen:false)
