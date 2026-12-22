@@ -56,3 +56,9 @@ services/calls/.venv/bin/python scripts/test_call_relay.py "$work/trial"
 ```
 
 如已通过 scripts/test_device_sync.py 安装本版本的独立 MirrorProbe，可在最后一条命令追加 `--device "$IPAD_UDID"`。测试会在本机 Wi-Fi 接口上创建临时加密服务，关闭进程即失效。临时信任锚只用于测试会话，不安装到系统。合成测试不使用用户资料库、相机或麦克风。
+
+## 中继拥塞检查
+
+运行服务测试时，test_slow_receiver_does_not_block_reverse_media 让一个方向的媒体写入等待，同时检查反向记录能否到达。中继在锁内验证通话编号和收件连接，在锁外等待媒体写入。同一条 WebSocket 连接仍按顺序读取。接收队列高水位为 4 帧，写入缓冲高水位为 16 KiB。持续两秒无法完成写入时关闭慢连接。
+
+中继锁竞争的测试结果不能直接推算跨公网通话延迟。真机验收应同时记录接收帧数、连续画面最大间隔及双方实测往返时间。服务重启后设备需要重新连接才能重新登记推送令牌。
