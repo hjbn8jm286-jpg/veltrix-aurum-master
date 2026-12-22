@@ -3,6 +3,68 @@ import XCTest
 @testable import AURUMCore
 
 final class AdaptiveCallTests: XCTestCase {
+    func testIceGenerationCompatibility() throws {
+        let old = Data(#"{"kind":"answer","value":"test"}"#.utf8)
+        let message = try JSONDecoder().decode(IceMessage.self,from:old)
+        XCTAssertNil(message.attempt)
+        let next = IceMessage(kind:"candidate",value:"test",index:0,attempt:2)
+        let copy = try JSONDecoder().decode(IceMessage.self,from:JSONEncoder().encode(next))
+        XCTAssertEqual(copy.attempt,2)
+        XCTAssertEqual(copy.index,0)
+    }
+
+    func testRelayBudgetSurvivesCameraRestart() throws {
+        let budget = CallVideoBudget()
+        budget.beginRelay()
+        budget.configure(connected:false,screen:false)
+        budget.configure(connected:true,screen:false)
+        let slot = try XCTUnwrap(budget.reserve(screen:false,elapsed:1))
+        XCTAssertEqual(slot.height,480)
+        XCTAssertEqual(slot.bitRateLimit,420_000)
+        budget.finish(slot,success:true,elapsed:.milliseconds(5))
+        budget.resetLink()
+        let direct = try XCTUnwrap(budget.reserve(screen:false,elapsed:1))
+        XCTAssertNil(direct.bitRateLimit)
+    }
+
+    func testRelayDistinguishesQueueDelayFromDistance() {
+        let budget = CallVideoBudget()
+        budget.configure(connected:true,screen:false)
+        budget.beginRelay(rtc:true)
+        for _ in 0..<10 {budget.observeLink(loss:0,rtt:.milliseconds(640))}
+        XCTAssertEqual(budget.height,1080)
+        budget.observeLink(loss:0,rtt:.milliseconds(865))
+        XCTAssertEqual(budget.height,720)
+        budget.observeLink(loss:0.10,rtt:.milliseconds(650))
+        XCTAssertEqual(budget.height,480)
+        budget.beginRelay()
+        for _ in 0..<10 {budget.observeLink(loss:0,rtt:.milliseconds(640))}
+        XCTAssertEqual(budget.height,480)
+    }
+
+    @MainActor
+    func testOutOfOrderDeliveryDoesNotInflateLoss() async throws {
+        let link = CallLink(), other = CallLink(), budget = CallVideoBudget()
+        for n:UInt64 in [0,3,1,1,2,5,4] { link.count(n,kid:8) }
+        let response = try XCTUnwrap(link.process(other.ping(budget:budget),budget:budget).reply)
+        XCTAssertEqual(response.last,0)
+    }
+
+    func testTwentyFourFPSOnThirtyHzCamera() {
+        let budget = CallVideoBudget()
+        budget.configure(connected:true,screen:false)
+        budget.observeLink(loss:0.04,rtt:.milliseconds(50))
+        var count = 0, last = 0
+        for n in 1...300 {
+            if let slot = budget.reserve(screen:false,elapsed:Double(n-last)/30) {
+                last = n
+                count += 1
+                budget.finish(slot,success:true,elapsed:.milliseconds(10))
+            }
+        }
+        XCTAssertEqual(count,240)
+    }
+
     func testOpusVoiceBlocks() throws {
         let codec = try XCTUnwrap(CallOpus())
         XCTAssertNil(codec.encode(Data(count:2)))
@@ -37,9 +99,13 @@ final class AdaptiveCallTests: XCTestCase {
         let slot = try XCTUnwrap(budget.reserve(screen:false,elapsed:1))
         XCTAssertEqual(slot.height,480)
         XCTAssertEqual(slot.fps,15)
+        XCTAssertEqual(slot.bitRateLimit,420_000)
         budget.finish(slot,success:true,elapsed:.milliseconds(10))
         for _ in 0..<10 { budget.observeLink(loss:0,rtt:.milliseconds(40)) }
         XCTAssertEqual(budget.height,1080)
+        let high = try XCTUnwrap(budget.reserve(screen:false,elapsed:1))
+        XCTAssertEqual(high.bitRateLimit,2_100_000)
+        budget.finish(high,success:true,elapsed:.milliseconds(10))
         budget.beginRelay()
         XCTAssertEqual(budget.height,480)
         budget.resetLink()

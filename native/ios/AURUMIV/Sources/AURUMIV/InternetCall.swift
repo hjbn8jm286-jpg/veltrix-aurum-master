@@ -20,12 +20,14 @@ import SwiftUI
     private var cipher: AurumSFrameCipher?
     @Published public private(set) var mediaPath = "WSS"
     private(set) var rtc: RTCPath?
+    private(set) var rtcVideo = 0, wssVideo = 0
     var relayOnly = false
     var allowRTC = true
     private static let icePrefix = Data("AURUM-RTC-095:".utf8)
     private func stopRTC() {
         let old = rtc
         rtc = nil
+        rtcVideo = 0; wssVideo = 0
         codec = nil
         old?.close()
         mediaPath = "WSS"
@@ -39,7 +41,7 @@ import SwiftUI
             guard let self,let path,self.rtc === path else {return}
             if self.mediaPath == "WSS" && value != "WSS" { self.media?.mediaPathReady() }
             if self.mediaPath != value && (value == "WSS" || path.relayed) {
-                self.media?.videoBudget.beginRelay()
+                self.media?.videoBudget.beginRelay(rtc:value != "WSS")
             }
             self.mediaPath = value
         }
@@ -53,6 +55,7 @@ import SwiftUI
         }
         path.receive = { [weak self, weak path] body in
             guard let self,let path,self.rtc === path,let frame=try? self.cipher?.open(packet:body) else {return}
+            if frame.kind == .videoH264 { self.rtcVideo += 1 }
             self.deliver(frame.kind,frame.payload,frame.kid,frame.counter)
         }
         path.begin(grant,relayOnly:relayOnly)
@@ -276,6 +279,7 @@ import SwiftUI
                 await rtc?.handle(msg)
                 return
             }
+            if frame.kind == .videoH264 { wssVideo += 1 }
             deliver(frame.kind,frame.payload,frame.kid,frame.counter)
             return
         }

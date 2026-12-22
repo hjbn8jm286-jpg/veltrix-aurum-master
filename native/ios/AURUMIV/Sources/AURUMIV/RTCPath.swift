@@ -15,6 +15,7 @@ struct IceMessage: Codable {
     let value: String
     var mid: String? = nil
     var index: Int32? = nil
+    var attempt: Int? = nil
 }
 
 @MainActor final class RTCPath: NSObject, LKRTCPeerConnectionDelegate, LKRTCDataChannelDelegate {
@@ -28,6 +29,15 @@ struct IceMessage: Codable {
     private var waiting = [LKRTCIceCandidate]()
     private var descriptionSet = false
     private var started = false
+    private(set) var attempt = 0
+    private var grant: IceGrant?
+    private var forcedRelay = false
+    private var recovery: Task<Void,Never>?
+    private var peerSupportsRetry = false
+    private var lastProgress = ContinuousClock.now
+    private var pendingCandidates = [IceMessage]()
+    private var published = false
+
     private var offerer = false
     private var selected = "WebRTC"
     private(set) var relayed = false
@@ -48,30 +58,59 @@ struct IceMessage: Codable {
     func begin(_ grant: IceGrant, relayOnly:Bool) {
         guard !started else { return }
         started = true
+        self.grant = grant
+        forcedRelay = relayOnly
+        open(grant)
+        if grant.offer {
+            recovery = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for:.seconds(1)) } catch {return}
+                    guard let self, let grant = self.grant, self.attempt < 2 else {return}
+                    if self.available && !self.paused { self.lastProgress = .now; continue }
+                    guard self.lastProgress.duration(to:.now) > .seconds(13 + self.attempt * 5),
+                          self.peerSupportsRetry || !self.descriptionSet else {continue}
+                    self.retry(grant)
+                }
+            }
+        }
+    }
+
+    private func retry(_ grant:IceGrant) {
+        shutdownTransport()
+        attempt += 1
+        open(grant)
+    }
+
+    private func open(_ grant:IceGrant) {
+        lastProgress = .now
+        let relayOnly = forcedRelay || attempt > 0
+        selected = relayOnly ? "WebRTC · TURN" : "WebRTC"
         offerer = grant.offer
         relayed = relayOnly
         let config = LKRTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.tcpCandidatePolicy = .disabled
         config.iceTransportPolicy = relayOnly ? .relay : .all
+        let transports = attempt == 1 ? ["tcp"] : ["udp","tcp"]
+        let urls = transports.map { "turn:"+grant.host+":3478?transport="+$0 }
         config.iceServers = [
             LKRTCIceServer(urlStrings:["stun:"+grant.host+":3478"]),
-            LKRTCIceServer(urlStrings:["turn:"+grant.host+":3478?transport=udp","turn:"+grant.host+":3478?transport=tcp"],username:grant.user,credential:grant.password)
+            LKRTCIceServer(urlStrings:urls,username:grant.user,credential:grant.password)
         ]
         guard let pc = Self.factory.peerConnection(with:config,constraints:limits,delegate:self) else { return }
         peer = pc
         if offerer {
             let dc = LKRTCDataChannelConfiguration()
             dc.isOrdered = false
-            dc.maxPacketLifeTime = 110
-            guard let channel = pc.dataChannel(forLabel:"aurum-media-v1",configuration:dc) else { close();return }
+            dc.maxPacketLifeTime = relayOnly ? 850 : 220
+            guard let channel = pc.dataChannel(forLabel:"aurum-media-v1",configuration:dc) else { shutdownTransport();return }
             attach(channel)
             Task { [weak self] in
                 do {
                     guard let self else { return }
                     let description = try await pc.offer(for:self.limits)
                     try await self.publish(description,pc)
-                } catch { self?.close() }
+                } catch { if self?.peer === pc { self?.shutdownTransport() } }
             }
         }
     }
@@ -79,10 +118,19 @@ struct IceMessage: Codable {
     private func publish(_ description:LKRTCSessionDescription,_ pc:LKRTCPeerConnection) async throws {
         try await pc.setLocalDescription(description)
         guard pc === peer else {return}
-        signal?(.init(kind:offerer ? "offer":"answer",value:description.sdp))
+        signal?(.init(kind:offerer ? "offer":"answer",value:description.sdp,attempt:attempt))
+        published = true
+        for msg in pendingCandidates { signal?(msg) }
+        pendingCandidates.removeAll()
     }
     func handle(_ message:IceMessage) async {
-        guard let pc=peer, message.value.utf8.count < 32768 else { return }
+        guard let grant, message.value.utf8.count < 32768 else {return}
+        let generation = message.attempt ?? 0
+        if !offerer, generation == attempt + 1, generation <= 2, message.kind == "offer" {
+            retry(grant)
+        }
+        guard generation == attempt, let pc=peer else {return}
+        if message.attempt != nil {peerSupportsRetry = true}
         if message.kind == "candidate",let index=message.index {
             let ice=LKRTCIceCandidate(sdp:message.value,sdpMLineIndex:index,sdpMid:message.mid)
             if descriptionSet {try? await pc.add(ice)}
@@ -97,7 +145,7 @@ struct IceMessage: Codable {
             for ice in waiting {try? await pc.add(ice)}
             waiting.removeAll()
             if !offerer {try await publish(pc.answer(for:limits),pc)}
-        } catch {close()}
+        } catch { if pc === peer {shutdownTransport()} }
     }
 
     private func attach(_ channel:LKRTCDataChannel) {
@@ -118,7 +166,7 @@ struct IceMessage: Codable {
                 do {try await Task.sleep(for:.milliseconds(250))} catch {return}
                 guard let self else {return}
                 if self.available {
-                    if self.lastReceive.duration(to:.now) > .seconds(4) { self.close();return }
+                    if self.lastReceive.duration(to:.now) > .seconds(4) { self.shutdownTransport();return }
                     // Keep probing while WSS carries media through transient stalls.
                     let timeout:Duration = self.relayed ? .milliseconds(2450) : .milliseconds(1250)
                     if !self.paused && self.lastReply.duration(to:.now) > timeout {
@@ -127,6 +175,7 @@ struct IceMessage: Codable {
                         self.route?("WSS")
                     }
                     self.sequence &+= 1
+                    self.pending = self.pending.filter { $0.value.duration(to:.now) < .seconds(3) }
                     self.pending[self.sequence] = .now
                     _ = self.pipe?.sendData(LKRTCDataBuffer(data:Data([0,self.sequence]),isBinary:true))
                 }
@@ -137,13 +186,25 @@ struct IceMessage: Codable {
     enum Delivery { case transmitted, fallback, dropped }
     func send(_ bytes:Data,video:Bool) -> Delivery {
         guard available,!paused,let pipe,bytes.count <= 65535 else {return .fallback}
-        if video && pipe.bufferedAmount > 65536 { dropped += 1;return .dropped }
-        guard pipe.bufferedAmount <= 131072,pipe.sendData(LKRTCDataBuffer(data:bytes,isBinary:true)) else { close();return .fallback }
+        if video && pipe.bufferedAmount > (relayed ? 24576 : 65536) { dropped += 1;return .dropped }
+        guard pipe.bufferedAmount <= 131072,pipe.sendData(LKRTCDataBuffer(data:bytes,isBinary:true)) else { shutdownTransport();return .fallback }
         sent += 1
         return .transmitted
     }
 
     func close() {
+        grant = nil
+        recovery?.cancel(); recovery = nil
+        shutdownTransport()
+    }
+
+    private func shutdownTransport() {
+        descriptionSet = false
+        paused = false
+        healthyReplies = 0
+        pending.removeAll()
+        published = false
+        pendingCandidates.removeAll()
         watchdog?.cancel();watchdog=nil
         connected=false
         pipe?.delegate=nil;pipe?.close();pipe=nil
@@ -189,7 +250,13 @@ struct IceMessage: Codable {
     }
     nonisolated func peerConnection(_ pc:LKRTCPeerConnection,didGenerate ice:LKRTCIceCandidate) {
         let msg = IceMessage(kind:"candidate",value:ice.sdp,mid:ice.sdpMid,index:ice.sdpMLineIndex)
-        Task { @MainActor [weak self] in if pc === self?.peer { self?.signal?(msg) } }
+        Task { @MainActor [weak self] in
+            guard let self, pc === self.peer else {return}
+            var tagged = msg
+            tagged.attempt = self.attempt
+            if self.published { self.signal?(tagged) }
+            else if self.pendingCandidates.count < 64 { self.pendingCandidates.append(tagged) }
+        }
     }
     nonisolated func peerConnection(_ pc:LKRTCPeerConnection,didChange state:LKRTCIceConnectionState) {
         Task { @MainActor [weak self] in

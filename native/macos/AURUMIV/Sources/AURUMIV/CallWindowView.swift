@@ -513,7 +513,7 @@ final class CameraContainerView: NSView, AVCaptureVideoDataOutputSampleBufferDel
         guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer),
               let slot = videoBudget.reserve(screen: false, elapsed: now - lastVideoSendAt) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        guard let scaled = slot.scale(pixels), let packet = h264Encoder.encode(scaled, time: pts, framesPerSecond: slot.fps) else {
+        guard let scaled = slot.scale(pixels), let packet = h264Encoder.encode(scaled, time: pts, framesPerSecond: slot.fps, bitRateLimit: slot.bitRateLimit) else {
             videoBudget.finish(slot, success: false)
             return
         }

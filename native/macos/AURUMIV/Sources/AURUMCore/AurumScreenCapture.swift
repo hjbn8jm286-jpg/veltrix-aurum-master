@@ -108,7 +108,7 @@ public final class AurumScreenCapture: ObservableObject {
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let budget = AurumCallMediaBridge.shared.videoBudget
         guard let slot = budget.reserve(screen: true, elapsed: now - lastSendAt) else { return }
-        guard let scaled = slot.scale(pixels), let packet = encoder.encode(scaled, time: pts, framesPerSecond: slot.fps) else {
+        guard let scaled = slot.scale(pixels), let packet = encoder.encode(scaled, time: pts, framesPerSecond: slot.fps, bitRateLimit: slot.bitRateLimit) else {
             budget.finish(slot, success: false)
             statusLine = "屏幕共享编码失败 · \(displayName)"
             return

@@ -206,7 +206,7 @@ private final class TabletCamera: NSObject, ObservableObject, AVCaptureVideoData
         guard let source = CMSampleBufferGetImageBuffer(sample),
               let slot = budget.reserve(screen:false,elapsed:now-last) else { return }
         last = now
-        guard let image = slot.scale(source),let bytes = encoder.encode(image,time:CMSampleBufferGetPresentationTimeStamp(sample),framesPerSecond:slot.fps)
+        guard let image = slot.scale(source),let bytes = encoder.encode(image,time:CMSampleBufferGetPresentationTimeStamp(sample),framesPerSecond:slot.fps,bitRateLimit:slot.bitRateLimit)
         else { budget.finish(slot,success:false); return }
         Task { @MainActor in AurumCallMediaBridge.shared.sendEncodedVideoFrame(bytes,slot:slot) }
     }

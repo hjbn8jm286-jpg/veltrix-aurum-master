@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import Network
 #if os(macOS)
 @testable import AURUMCore
 #endif
@@ -64,7 +65,7 @@ import Combine
             let encoder = AurumH264Encoder()
             let start = ContinuousClock.now
             var last = -30
-            for n in 0..<1800 {
+            for n in 0..<3600 {
                 if Task.isCancelled || !bridge.active { break }
                 if let slot = bridge.videoBudget.reserve(screen:false,elapsed:Double(n-last)/30) {
                     last = n
@@ -72,7 +73,7 @@ import Combine
                     let stride = CVPixelBufferGetBytesPerRow(image)
                     memset(CVPixelBufferGetBaseAddress(image)!.advanced(by:stride*(n%1080)),Int32(n%255),stride)
                     CVPixelBufferUnlockBaseAddress(image,[])
-                    if let pixels = slot.scale(image),let frame = encoder.encode(pixels,time:CMTime(value:Int64(n),timescale:30),framesPerSecond:slot.fps) {
+                    if let pixels = slot.scale(image),let frame = encoder.encode(pixels,time:CMTime(value:Int64(n),timescale:30),framesPerSecond:slot.fps,bitRateLimit:slot.bitRateLimit) {
                         bridge.sendEncodedVideoFrame(frame,slot:slot)
                     } else { bridge.videoBudget.finish(slot,success:false) }
                 }
@@ -81,6 +82,9 @@ import Combine
         }
     }
     func tablet() async throws {
+        let monitor = NWPathMonitor()
+        monitor.start(queue:DispatchQueue(label:"lab.network"))
+        defer { monitor.cancel() }
         Self.mark("launch")
         let status = route.$line.sink { Self.mark($0) }
         defer { status.cancel() }
@@ -92,8 +96,10 @@ import Combine
         try startVideo()
         try await until { bridge.remotePreviewImage != nil }
         Self.mark("rx video")
-        for _ in 0..<50 {
-            Self.mark("\(route.mediaPath) rx=\(route.rtc?.received ?? 0) tx=\(route.rtc?.sent ?? 0) frames=\(all) "+bridge.qualityLine)
+        for _ in 0..<110 {
+            let path = monitor.currentPath
+            let access = path.usesInterfaceType(.cellular) ? "cellular" : (path.usesInterfaceType(.wifi) ? "wifi" : "other")
+            Self.mark("\(access) \(route.mediaPath) rx=\(route.rtc?.received ?? 0) tx=\(route.rtc?.sent ?? 0) frames=\(all) fhd=\(decoded) gap=\(worst) "+bridge.qualityLine)
             try await Task.sleep(for:.seconds(1))
             if !bridge.active { break }
         }
@@ -125,10 +131,14 @@ import Combine
             print("setup",n,b.route.mediaPath,b.route.rtc?.sent ?? -1,b.route.rtc?.received ?? -1,b.all,b.bridge.qualityLine);fflush(stdout)
             if (b.route.rtc?.received ?? 0)>5 || env["FORCE"]=="wss" && b.all>1 {break}
         }
-        b.all=0;b.decoded=0;b.mid=0;b.low=0;b.worst = .zero;b.last=nil
+        b.all=0;b.decoded=0;b.mid=0;b.low=0;b.worst = .zero
+        let start = ContinuousClock.now
+        b.last = start
+        let oldRTC = b.route.rtcVideo, oldWSS = b.route.wssVideo
         for i in 1...(Int(env["SPAN"] ?? "12") ?? 12) {
             try await Task.sleep(for:.seconds(1))
-            print(i,b.all,b.decoded,b.mid,b.low,b.worst,b.bridge.qualityLine,b.route.mediaPath,b.route.rtc?.sent ?? -1,b.route.rtc?.received ?? -1,b.route.rtc?.dropped ?? -1);fflush(stdout)
+            b.worst = max(b.worst,(b.last ?? start).duration(to:.now))
+            print(i,b.all,b.decoded,b.mid,b.low,b.worst,b.bridge.qualityLine,b.route.mediaPath,b.route.rtc?.sent ?? -1,b.route.rtc?.received ?? -1,b.route.rtc?.dropped ?? -1,"video",b.route.rtcVideo-oldRTC,b.route.wssVideo-oldWSS,"retry",b.route.rtc?.attempt ?? 0,"elapsed",start.duration(to:.now));fflush(stdout)
         }
         await b.route.hangUp()
         await a.route.disconnect(); await b.route.disconnect()

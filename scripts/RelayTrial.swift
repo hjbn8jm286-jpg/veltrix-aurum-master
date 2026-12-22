@@ -79,7 +79,7 @@ private final class LabTrust:NSObject,URLSessionDelegate {
                     let stride = CVPixelBufferGetBytesPerRow(image)
                     memset(CVPixelBufferGetBaseAddress(image)!.advanced(by:stride*(n%1080)),Int32(n%255),stride)
                     CVPixelBufferUnlockBaseAddress(image,[])
-                    if let pixels = slot.scale(image),let frame = encoder.encode(pixels,time:CMTime(value:Int64(n),timescale:30),framesPerSecond:slot.fps) {
+                    if let pixels = slot.scale(image),let frame = encoder.encode(pixels,time:CMTime(value:Int64(n),timescale:30),framesPerSecond:slot.fps,bitRateLimit:slot.bitRateLimit) {
                         bridge.sendEncodedVideoFrame(frame,slot:slot)
                     } else { bridge.videoBudget.finish(slot,success:false) }
                 }

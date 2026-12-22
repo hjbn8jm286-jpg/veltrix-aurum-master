@@ -5,6 +5,7 @@ import Foundation
 @MainActor final class CallLink {
     private var sent: [Data:ContinuousClock.Instant] = [:]
     private var high: UInt64?
+    private var gaps = Set<UInt64>()
     private var received = 0, expected = 0
     private var lastReply = ContinuousClock.now
     private var answered = false
@@ -16,8 +17,13 @@ import Foundation
 
     func count(_ counter: UInt64, kid: UInt32) {
         defer { high = max(high ?? counter,counter); lastKid = kid }
-        if lastKid != kid { high = nil; received = 0; expected = 0 }
+        if lastKid != kid { high = nil; received = 0; expected = 0; gaps.removeAll() }
+        if gaps.remove(counter) != nil { received += 1; return }
         guard let old = high, old < counter else { return }
+        // A channel is unordered. Count late arrivals once within this probe window.
+        if counter - old <= 128 && gaps.count < 256 {
+            gaps.formUnion((old+1)..<counter)
+        }
         expected += Int(min(1000,counter-old))
         received += 1
     }
@@ -40,7 +46,7 @@ import Foundation
            lastEcho.duration(to:.now) >= .milliseconds(400) {
             lastEcho = .now
             let loss = expected > 0 ? 100*(expected-received)/expected : 0
-            expected = 0; received = 0
+            expected = 0; received = 0; gaps.removeAll()
             return (Data("AVR1".utf8) + key + Data([UInt8(loss)]),nil)
         }
         guard data.count == 21, data.starts(with:"AVR1".utf8), let start = sent.removeValue(forKey:key),

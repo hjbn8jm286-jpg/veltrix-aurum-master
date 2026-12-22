@@ -9,6 +9,7 @@ public final class CallVideoBudget: @unchecked Sendable {
         fileprivate let start = ContinuousClock.now
         public let fps: Int
         public let height: Int
+        public let bitRateLimit: Int?
     }
     private let lock = NSLock()
     private var connected = false
@@ -16,30 +17,50 @@ public final class CallVideoBudget: @unchecked Sendable {
     private var busy: UUID?
     private var fps = 30
     private var good = 0
+    private var constrained = false
+    private var viaRTC = false
+    private var floorRTT: Duration?
     private var link = 0
     private var local = 0
     private var stable = 0
     private var fast = 0
+    private var previousRate = 0
+    private var carry = 0.0
+    private var slow = 0
     public var height: Int { lock.withLock { target } }
     private var target: Int { [1080,720,480][max(link,local)] }
 
     // Leave room for the ICE offer and candidates while WSS also carries media.
-    func beginRelay() {
-        lock.withLock { link = 2; stable = 0 }
+    func beginRelay(rtc:Bool = false) {
+        lock.withLock {
+            constrained = true
+            viaRTC = rtc
+            floorRTT = nil
+            link = 2
+            stable = 0
+        }
     }
 
     func resetLink() {
-        lock.withLock { link = 0; stable = 0 }
+        lock.withLock { constrained = false; viaRTC = false; floorRTT = nil; link = 0; stable = 0 }
     }
 
     func observeLink(loss: Double, rtt: Duration) {
         lock.withLock {
             guard connected else { return }
-            if loss >= 0.08 || rtt >= .milliseconds(500) {
+            // A long, steady propagation time does not imply a growing queue.
+            // Only give RTC this headroom. Reliable WSS can hide packet loss.
+            var pressure = rtt
+            if viaRTC && rtt < .milliseconds(900) {
+                let baseline = min(floorRTT ?? rtt,rtt)
+                floorRTT = baseline
+                pressure = rtt - baseline
+            }
+            if loss >= 0.08 || pressure >= .milliseconds(500) {
                 link = 2; stable = 0
-            } else if loss >= 0.03 || rtt >= .milliseconds(220) {
+            } else if loss >= 0.03 || pressure >= .milliseconds(220) {
                 link = max(1,link); stable = 0
-            } else if loss < 0.015 && rtt < .milliseconds(160) {
+            } else if loss < 0.015 && pressure < .milliseconds(160) {
                 stable += 1
                 if stable >= 5 { link = max(0,link - 1); stable = 0 }
             } else { stable = 0 }
@@ -48,8 +69,8 @@ public final class CallVideoBudget: @unchecked Sendable {
 
     func configure(connected: Bool, screen: Bool) {
         lock.withLock {
-            if !connected || self.screen != screen { busy = nil }
-            if !connected { fps = 30; good = 0; local = 0; link = 0; fast = 0; stable = 0 }
+            if !connected || self.screen != screen { busy = nil; carry = 0; slow = 0 }
+            if !connected { fps = 30; good = 0; local = 0; link = constrained ? 2 : 0; fast = 0; stable = 0 }
             self.connected = connected
             self.screen = screen
         }
@@ -59,8 +80,15 @@ public final class CallVideoBudget: @unchecked Sendable {
 
     public func reserve(screen: Bool, elapsed: TimeInterval) -> Slot? {
         lock.withLock {
-            guard connected, self.screen == screen, busy == nil, elapsed >= 0.94 / Double(min(fps,[30,24,15][link])) else { return nil }
-            let slot = Slot(fps: min(fps,[30,24,15][link]), height: target)
+            guard connected, self.screen == screen, busy == nil else {return nil}
+            let rate = min(fps,[30,24,15][link])
+            if previousRate != rate { previousRate = rate; carry = 0 }
+            let period = 1.0 / Double(rate)
+            guard elapsed + carry >= 0.94 * period else {return nil}
+            // Preserve fractional time when a 30 Hz camera feeds the 24 fps tier.
+            carry = elapsed <= period * 2 && rate == 24 ? max(0,elapsed + carry - period) : 0
+            let slot = Slot(fps: min(fps,[30,24,15][link]), height: target,
+                            bitRateLimit: constrained ? [2_100_000,1_150_000,420_000][max(link,local)] : nil)
             busy = slot.id
             return slot
         }
@@ -73,7 +101,9 @@ public final class CallVideoBudget: @unchecked Sendable {
             guard busy == slot.id else { return }
             busy = nil
             let duration = elapsed ?? slot.start.duration(to: .now)
-            if !success || duration > .milliseconds(50) {
+            slow = duration > .milliseconds(50) ? slow + 1 : 0
+            if !success || duration > .milliseconds(120) || slow >= 2 {
+                slow = 0
                 lower()
             } else if duration < .milliseconds(25) {
                 fast += 1

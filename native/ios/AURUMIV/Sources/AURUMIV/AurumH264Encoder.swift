@@ -8,6 +8,7 @@ public final class AurumH264Encoder {
     private var session: VTCompressionSession?
     private var dimensions = (0, 0)
     private var configuredFPS = 0
+    private var configuredLimit: Int?
 
     public init() {}
 
@@ -20,14 +21,15 @@ public final class AurumH264Encoder {
         configuredFPS = 0
     }
 
-    public func encode(_ pixels: CVPixelBuffer, time: CMTime, framesPerSecond: Int = 30) -> Data? {
+    public func encode(_ pixels: CVPixelBuffer, time: CMTime, framesPerSecond: Int = 30, bitRateLimit: Int? = nil) -> Data? {
         let size = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
-        if session == nil || dimensions != size || configuredFPS != framesPerSecond {
+        if session == nil || dimensions != size || configuredFPS != framesPerSecond || configuredLimit != bitRateLimit {
             reset()
             var created: VTCompressionSession?
             let baseRate = min(32_000_000, max(1_500_000, size.0 * size.1 * (framesPerSecond > 30 ? 8 : 6)))
-            let rate = framesPerSecond < 8 ? max(250_000, baseRate * max(1, framesPerSecond) / 8) : baseRate
-            for lowLatency in [true, false] {
+            let nominal = framesPerSecond < 8 ? max(250_000, baseRate * max(1, framesPerSecond) / 8) : baseRate
+            let rate = min(nominal,bitRateLimit ?? nominal)
+            for lowLatency in (bitRateLimit == nil ? [true, false] : [false]) {
                 let spec: [CFString: Any]? = lowLatency
                     ? [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true]
                     : nil
@@ -61,6 +63,7 @@ public final class AurumH264Encoder {
                     session = candidate
                     dimensions = size
                     configuredFPS = framesPerSecond
+                    configuredLimit = bitRateLimit
                     break
                 }
                 VTCompressionSessionInvalidate(candidate)

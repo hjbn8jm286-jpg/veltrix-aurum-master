@@ -796,6 +796,7 @@ public final class AurumCallMediaBridge: ObservableObject {
     private func stopPreservingContinuumIdentity() async {
         internet?.detached()
         internet = nil
+        videoBudget.resetLink()
         sessionID = UUID()
         monitor?.cancel(); monitor = nil; qualityLine = ""
         voiceTask?.cancel()
