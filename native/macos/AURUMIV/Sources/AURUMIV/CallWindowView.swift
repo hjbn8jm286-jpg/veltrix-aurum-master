@@ -38,7 +38,7 @@ struct CallWindowView: View {
         let media = mediaBridge
         var view = CallDisplay(peer: store.peerDisplayName, connected: connected, camera: cameraEnabled,
                                muted: media.isMuted, speaker: media.remoteSoundEnabled, sharing: screenCapture.active)
-        view.english = store.language == .en
+        view.english = !store.language.isChinese
         view.started = connectedSince
         view.startingShare = shareBusy && !screenCapture.active
         view.shareStatus = screenCapture.statusLine
@@ -177,7 +177,7 @@ struct RelayCallLobby: View {
     var body: some View {
         Group {
             if !store.isLocked && store.isBound && route.current == nil && (route.incoming != nil || route.waiting) {
-                CallInvitation(peer: store.peerDisplayName, subtitle: route.line, english: store.language == .en,
+                CallInvitation(peer: store.peerDisplayName, subtitle: route.line, english: !store.language.isChinese,
                                answer: route.incoming != nil ? { route.accept() } : nil) {
                     if route.incoming != nil { route.reject(); dismiss() }
                     else { Task { await route.hangUp(); dismiss() } }

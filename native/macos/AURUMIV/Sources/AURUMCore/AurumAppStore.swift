@@ -89,8 +89,8 @@ public final class AurumAppStore: ObservableObject {
     @Published public var activeCoreBackend: String = "rust-xcframework-zero-python"
     @Published public var zeroPythonMode: Bool = false
     @Published public var language: AurumLanguage = {
-        let raw = UserDefaults.standard.string(forKey: AurumLanguage.defaultsKey) ?? AurumLanguage.zh.rawValue
-        return AurumLanguage(rawValue: raw) ?? .zh
+        let raw = UserDefaults.standard.string(forKey: AurumLanguage.defaultsKey)
+        return AurumLanguage.resolve(raw)
     }()
 
     public func setLanguage(_ language: AurumLanguage) {

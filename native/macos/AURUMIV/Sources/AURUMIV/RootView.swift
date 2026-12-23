@@ -45,11 +45,11 @@ struct RootView: View {
         .onChange(of:store.bindingStatus.binding?.relationshipId) { _ in
             Task { await route.disconnect() }
         }
-        .alert("提示", isPresented: Binding(
+        .alert(aurumText(store.language, "提示", "Notice"), isPresented: Binding(
             get: { !store.isLocked && store.errorMessage != nil },
             set: { if !$0 { store.errorMessage = nil } }
         )) {
-            Button("好", role: .cancel) { store.errorMessage = nil }
+            Button(aurumText(store.language, "好", "OK"), role: .cancel) { store.errorMessage = nil }
         } message: {
             Text(store.errorMessage ?? "")
         }

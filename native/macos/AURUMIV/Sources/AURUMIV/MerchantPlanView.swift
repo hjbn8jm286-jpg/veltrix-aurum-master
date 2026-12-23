@@ -1,4 +1,5 @@
 import AppKit
+import AURUMCore
 import SwiftUI
 import Security
 
@@ -29,7 +30,7 @@ private enum MerchantPurchasePlan: String, CaseIterable, Identifiable {
 }
 
 struct MerchantPlanView: View {
-    let english: Bool
+    let language: AurumLanguage
     @State private var plan: MerchantPurchasePlan = .together
     @State private var entry = ""
     @State private var seats: MerchantSeats?
@@ -55,7 +56,7 @@ struct MerchantPlanView: View {
         defer { busy = false }
         message = ""
         guard code.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else {
-            message = english ? "Check the code." : "请检查授权码。"
+            message = aurumText(language, "请检查授权码。", "Check the code.")
             return
         }
         let id = revision
@@ -67,7 +68,7 @@ struct MerchantPlanView: View {
             guard id == revision, !Task.isCancelled else { return }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 seats = nil
-                message = english ? "Authorization failed. Get a new code." : "授权未通过，请重新获取授权码。"
+                message = aurumText(language, "授权未通过，请重新获取授权码。", "Authorization failed. Get a new code.")
                 return
             }
             let value = try JSONDecoder().decode(MerchantSeats.self, from: data)
@@ -80,7 +81,7 @@ struct MerchantPlanView: View {
                     status = SecItemAdd(q as CFDictionary, nil)
                 }
                 guard status == errSecSuccess else {
-                    message = english ? "Can't save in Keychain." : "未能存入钥匙串。"
+                    message = aurumText(language, "未能存入钥匙串。", "Can't save in Keychain.")
                     return
                 }
                 entry = ""
@@ -88,40 +89,40 @@ struct MerchantPlanView: View {
             seats = value
         } catch {
             seats = nil
-            message = english ? "Could not refresh. Try again." : "刷新失败，请稍后重试。"
+            message = aurumText(language, "刷新失败，请稍后重试。", "Could not refresh. Try again.")
         }
     }
     var body: some View {
-        Section(english ? "Licenses" : "购买与授权") {
+        Section(aurumText(language, "购买与授权", "Licenses")) {
             if let seats {
                 LabeledContent("Together", value: String(seats.personal))
                 LabeledContent("Opera", value: String(seats.opera))
                 if seats.founders > 0 { Text("Founder’s Edition × \(seats.founders)") }
             } else {
-                Link(english ? "Get a device code" : "从官网登录并获取授权码", destination: base.appendingPathComponent("device"))
-                SecureField(english ? "Device code" : "设备授权码", text: $entry)
+                Link(aurumText(language, "从官网登录并获取授权码", "Get a device code"), destination: base.appendingPathComponent("device"))
+                SecureField(aurumText(language, "设备授权码", "Device code"), text: $entry)
             }
             HStack {
-                Button(seats == nil ? (english ? "Connect" : "连接账号") : (english ? "Refresh" : "刷新权益")) {
+                Button(seats == nil ? aurumText(language, "连接账号", "Connect") : aurumText(language, "刷新权益", "Refresh")) {
                     let code = entry.trimmingCharacters(in: .whitespacesAndNewlines)
                     Task { await refresh(code.isEmpty ? nil : code) }
                 }.disabled(busy || (seats == nil && entry.isEmpty))
-                Link(english ? "Plans" : "查看套餐", destination: URL(string:"https://aurumiv.com/pricing")!)
+                Link(aurumText(language, "查看套餐", "Plans"), destination: URL(string:"https://aurumiv.com/pricing")!)
                 if seats != nil || !message.isEmpty {
-                    Button(english ? "Forget code" : "移除本机授权码") {
+                    Button(aurumText(language, "移除本机授权码", "Forget code")) {
                         let status = SecItemDelete(query as CFDictionary)
                         if status == errSecSuccess || status == errSecItemNotFound {
                             revision = UUID()
                             seats = nil
                             entry = ""
                             message = ""
-                        } else { message = english ? "Keychain error" : "钥匙串操作失败" }
+                        } else { message = aurumText(language, "钥匙串操作失败", "Keychain error") }
                     }
                 }
             }
             if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
             Divider()
-            Picker(english ? "Plan" : "选择套餐", selection: $plan) {
+            Picker(aurumText(language, "选择套餐", "Plan"), selection: $plan) {
                 ForEach(MerchantPurchasePlan.allCases) { p in
                     Text(p.title).tag(p)
                 }
@@ -130,10 +131,10 @@ struct MerchantPlanView: View {
                 Button {
                     NSWorkspace.shared.open(plan.pricingURL)
                 } label: {
-                    Label(english ? "Buy · continue on aurumiv.com" : "立即购买 · 前往官网支付", systemImage: "cart")
+                    Label(aurumText(language, "立即购买 · 前往官网支付", "Buy · continue on aurumiv.com"), systemImage: "cart")
                 }
                 .buttonStyle(.borderedProminent)
-                Text(english ? "Opens the official checkout in your browser." : "将在浏览器打开 aurumiv.com 官网支付页。")
+                Text(aurumText(language, "将在浏览器打开 aurumiv.com 官网支付页。", "Opens the official checkout in your browser."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

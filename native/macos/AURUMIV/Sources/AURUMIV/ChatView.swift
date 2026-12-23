@@ -47,8 +47,8 @@ struct ChatView: View {
         .safeAreaInset(edge:.top) {
             if store.zeroPythonMode && store.isBound {
                 VStack(spacing:0) {
-                    ConnectionShortcut(relay:store.nativeRelay,pendingOnly:true,english:store.language == .en)
-                    DeliveryBar(relay:store.nativeRelay,english:store.language == .en)
+                    ConnectionShortcut(relay:store.nativeRelay,pendingOnly:true,english:!store.language.isChinese)
+                    DeliveryBar(relay:store.nativeRelay,english:!store.language.isChinese)
                 }
             }
         }
@@ -102,7 +102,7 @@ struct ChatView: View {
         }
         .sheet(item:$pairing) { item in
             if store.zeroPythonMode {
-                ConnectionSheet(relay:store.nativeRelay,entry:item,english:store.language == .en)
+                ConnectionSheet(relay:store.nativeRelay,entry:item,english:!store.language.isChinese)
             } else { LegacyInvitation(entry:item).environmentObject(store) }
         }
         .sheet(isPresented: $showCollabSheet) {
@@ -118,7 +118,7 @@ struct ChatView: View {
 
     @State private var pairing:PairingEntry?
     private var unboundWelcomeCard: some View {
-        FirstConnection(english:store.language == .en) { pairing = $0 ? .invite : .receive }
+        FirstConnection(english:!store.language.isChinese) { pairing = $0 ? .invite : .receive }
     }
 
     private var boundChatBody: some View {

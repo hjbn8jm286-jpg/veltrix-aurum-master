@@ -18,13 +18,13 @@ struct MeView: View {
 
     var body: some View {
         Form {
-            Section("私人空间") {
-                LabeledContent("显示名称", value: store.identity?.displayName ?? "—")
-                if store.zeroPythonMode { DeliveryBar(relay:store.nativeRelay,english:store.language == .en,settingsOnly:true) }
+            Section(aurumText(store.language, "私人空间", "Private space")) {
+                LabeledContent(aurumText(store.language, "显示名称", "Display name"), value: store.identity?.displayName ?? "—")
+                if store.zeroPythonMode { DeliveryBar(relay:store.nativeRelay,english:!store.language.isChinese,settingsOnly:true) }
             }
-            MerchantPlanView(english: store.language == .en)
-            Section("两个人的连接") {
-                if store.zeroPythonMode { ConnectionShortcut(relay:store.nativeRelay,english:store.language == .en) }
+            MerchantPlanView(language: store.language)
+            Section(aurumText(store.language, "两个人的连接", "Connection for two")) {
+                if store.zeroPythonMode { ConnectionShortcut(relay:store.nativeRelay,english:!store.language.isChinese) }
                 if store.isBound, let b = store.bindingStatus.binding {
                     LabeledContent("连接状态", value: "已配对")
                     LabeledContent("对方", value: b.peerDisplayName ?? "已配对")
@@ -100,7 +100,7 @@ struct MeView: View {
             }
 
             Section(aurumText(store.language, "设置", "Settings")) {
-                Picker(aurumText(store.language, "界面语言", "Language"), selection: Binding(
+                Picker("Language", selection: Binding(
                     get: { store.language },
                     set: { store.setLanguage($0) }
                 )) {
@@ -108,23 +108,23 @@ struct MeView: View {
                         Text(language.label).tag(language)
                     }
                 }
-                Toggle("静谧免打扰模式", isOn: Binding(
+                Toggle(aurumText(store.language, "静谧免打扰模式", "Quiet mode"), isOn: Binding(
                     get: { store.quietPrefs.quietMode },
                     set: { v in Task { await store.updatePrefs(quietMode: v) } }
                 ))
                 QuietHoursControls()
-                Toggle("允许发送已读回执（默认关闭）", isOn: Binding(
+                Toggle(aurumText(store.language, "允许发送已读回执（默认关闭）", "Send read receipts (off by default)"), isOn: Binding(
                     get: { store.quietPrefs.readReceiptsEnabled },
                     set: { v in Task { await store.updatePrefs(readReceipts: v) } }
                 ))
-                Toggle("高对比度无障碍模式", isOn: Binding(
+                Toggle(aurumText(store.language, "高对比度无障碍模式", "High contrast"), isOn: Binding(
                     get: { store.highContrast },
                     set: { v in
                         store.highContrast = v
                         Task { await store.updatePrefs(highContrast: v) }
                     }
                 ))
-                Picker("外观主题", selection: Binding(
+                Picker(aurumText(store.language, "外观主题", "Appearance"), selection: Binding(
                     get: { store.appearanceMode },
                     set: { mode in
                         store.appearanceMode = mode
@@ -135,20 +135,20 @@ struct MeView: View {
                         Text(m.label).tag(m)
                     }
                 }
-                Toggle("启用触控 ID / 系统密码应用锁（启动、失焦或系统空闲 5 分钟后锁定）", isOn: Binding(
+                Toggle(aurumText(store.language, "启用触控 ID / 系统密码应用锁（启动、失焦或系统空闲 5 分钟后锁定）", "Enable Touch ID / system password lock (locks on launch, blur, or 5 min idle)"), isOn: Binding(
                     get: { store.biometricLockEnabled },
                     set: { store.setBiometricLockEnabled($0) }
                 ))
                 HStack {
-                    Text("立即锁定")
+                    Text(aurumText(store.language, "立即锁定", "Lock now"))
                     Spacer()
-                    Button("锁定应用 (⌘L)") {
+                    Button(aurumText(store.language, "锁定应用 (⌘L)", "Lock app (⌘L)")) {
                         store.lockApp()
                     }
                 }
             }
 
-            Section("加密备份与数据主权") {
+            Section(aurumText(store.language, "加密备份与数据主权", "Encrypted backup & data sovereignty")) {
                 HStack {
                     SecureField("设置备份加密口令（≥ 8 位）", text: $backupPassphrase)
                     Button("导出加密备份…") {

@@ -362,9 +362,9 @@ private struct OperaMePane: View {
                 }
             }
             #endif
-            MerchantPlanView(english: store.language == .en)
+            MerchantPlanView(language: store.language)
             Section(aurumText(store.language, "设置", "Settings")) {
-                Picker(aurumText(store.language, "界面语言", "Language"), selection: Binding(
+                Picker("Language", selection: Binding(
                     get: { store.language },
                     set: { store.setLanguage($0) }
                 )) {
@@ -390,23 +390,23 @@ private struct OperaMePane: View {
                         Task { await store.updatePrefs(highContrast: v) }
                     }
                 ))
-                Toggle("静谧免打扰模式", isOn: Binding(
+                Toggle(aurumText(store.language, "静谧免打扰模式", "Quiet mode"), isOn: Binding(
                     get: { store.quietPrefs.quietMode },
                     set: { v in Task { await store.updatePrefs(quietMode: v) } }
                 ))
                 QuietHoursControls()
-                Toggle("启用触控 ID / 系统密码应用锁（启动、失焦或系统空闲 5 分钟后锁定）", isOn: Binding(
+                Toggle(aurumText(store.language, "启用触控 ID / 系统密码应用锁（启动、失焦或系统空闲 5 分钟后锁定）", "Enable Touch ID / system password lock (locks on launch, blur, or 5 min idle)"), isOn: Binding(
                     get: { store.biometricLockEnabled },
                     set: { store.setBiometricLockEnabled($0) }
                 ))
                 HStack {
-                    Text("立即锁定")
+                    Text(aurumText(store.language, "立即锁定", "Lock now"))
                     Spacer()
-                    Button("锁定应用 (⌘L)") {
+                    Button(aurumText(store.language, "锁定应用 (⌘L)", "Lock app (⌘L)")) {
                         store.lockApp()
                     }
                 }
-                Toggle("记住上次模式", isOn: Binding(
+                Toggle(aurumText(store.language, "记住上次模式", "Remember last mode"), isOn: Binding(
                     get: { store.rememberProductMode },
                     set: {
                         store.rememberProductMode = $0

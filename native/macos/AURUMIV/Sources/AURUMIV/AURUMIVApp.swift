@@ -72,11 +72,11 @@ struct AURUMIVApp: App {
                         .keyboardShortcut("4", modifiers: .command)
                 }
                 Divider()
-                Button("立即同步") {
+                Button(aurumText(store.language, "立即同步", "Sync now")) {
                     Task { await store.syncNow() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                Button("锁定 AURUM IV") {
+                Button(aurumText(store.language, "锁定 AURUM IV", "Lock AURUM IV")) {
                     store.lockApp()
                 }
                 .keyboardShortcut("l", modifiers: .command)
