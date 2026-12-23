@@ -1,3 +1,7 @@
+#if os(iOS)
+import UIKit
+import Combine
+#endif
 import CoreGraphics
 import CryptoKit
 import Darwin
@@ -50,6 +54,47 @@ public final class AurumCallMediaBridge: ObservableObject {
     @Published public private(set) var qualityLine = ""
     private var cameraOn = true
     private var monitor: Task<Void,Never>?
+    #if os(iOS)
+    private var lifecycle = Set<AnyCancellable>()
+    private var handoverTask = UIBackgroundTaskIdentifier.invalid
+    private var handoverTimeout: Task<Void,Never>?
+
+    private func finishHandover() {
+        handoverTimeout?.cancel()
+        handoverTimeout = nil
+        let id = handoverTask
+        handoverTask = .invalid
+        if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+    }
+
+    private func observeHandover() {
+        lifecycle.removeAll()
+        let center = NotificationCenter.default
+        center.publisher(for:UIApplication.didEnterBackgroundNotification).sink { [weak self] _ in
+            guard let self, self.active, self.internet != nil, self.handoverTask == .invalid else {return}
+            // Only finish call transport work during a brief visit to Settings.
+            // No new camera or microphone session is started in the background.
+            self.handoverTask = UIApplication.shared.beginBackgroundTask(withName:"Call route recovery") { [weak self] in
+                self?.finishHandover()
+            }
+            guard self.handoverTask != .invalid else {return}
+            self.handoverTimeout = Task { [weak self] in
+                do { try await Task.sleep(for:.seconds(20)) } catch {return}
+                self?.finishHandover()
+            }
+        }.store(in:&lifecycle)
+        center.publisher(for:UIApplication.didBecomeActiveNotification).sink { [weak self] _ in
+            guard let self else {return}
+            self.finishHandover()
+            guard let relay = self.internet, self.active, let tx = self.transport else {return}
+            relay.resumeMediaIfNeeded()
+            guard self.link.needsRefresh(failed:true) else {return}
+            Task { [weak self] in
+                _ = try? await self?.transmit(tx,payload:CallLink.refresh,kind:.audioPCM16)
+            }
+        }.store(in:&lifecycle)
+    }
+    #endif
     private var link = CallLink()
 
     public func setCameraEnabled(_ value: Bool) {
@@ -271,6 +316,9 @@ public final class AurumCallMediaBridge: ObservableObject {
                 self.mediaKeyVersion = "v3"
                 refreshPushFlag()
                 monitorLink(tx)
+                #if os(iOS)
+                observeHandover()
+                #endif
                 restartUplink()
                 statusLine = "加密中继已接通"
                 return
@@ -820,6 +868,10 @@ public final class AurumCallMediaBridge: ObservableObject {
     }
 
     private func stopPreservingContinuumIdentity() async {
+        #if os(iOS)
+        lifecycle.removeAll()
+        finishHandover()
+        #endif
         internet?.detached()
         internet = nil
         videoBudget.resetLink()

@@ -89,6 +89,19 @@ enum CallResumeWindow {
     private var recentPing: Duration?
     private var lastMedia = ContinuousClock.now
 
+    // On foreground return a stale connected socket must not block recovery.
+    func resumeMediaIfNeeded() {
+        guard current != nil, current == resumable else {return}
+        media?.videoBudget.requestRefresh()
+        guard lastMedia.duration(to:.now) > .milliseconds(1500) else {return}
+        for node in regions where !node.usable { node.rebind() }
+        if online {
+            if let sent = probeSent, sent.duration(to:.now) >= .seconds(2) {
+                channel?.cancel(with:.goingAway,reason:nil)
+            } else { rtc?.recoverAfterReconnect() }
+        }
+    }
+
     private func watchSignaling() {
         recentPing = nil
         lastMedia = .now
