@@ -38,6 +38,7 @@ public final class AurumAppStore: ObservableObject {
     @Published public var operaMeta: [String: String] = [:]
     public var operaStore: OperaLocalStore?
     public var operaEngine: OperaEngine?
+    public let operaMeetingEngine = OperaMeetingEngine()
     public var timeCapsuleStore: AurumTimeCapsuleStore?
     @Published public var operaLastInvoke: String = ""
     @Published public var operaSurfaceLine: String = ""

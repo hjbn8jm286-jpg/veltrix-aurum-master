@@ -54,7 +54,7 @@ struct MemoryView: View {
                 // Embedded LIBER MEMORIAE 1-year commemorative book banner (inside Memory, no extra main tab)
                 liberMemoriaeCard
 
-                Picker("筛选", selection: $filter) {
+                Picker(aurumText(store.language, "筛选", "Filter"), selection: $filter) {
                     ForEach(FilterKind.allCases) { f in
                         Text(f.rawValue).tag(f)
                     }
@@ -66,7 +66,7 @@ struct MemoryView: View {
                         Image(systemName: "book.pages")
                             .font(.largeTitle)
                             .foregroundStyle(.secondary)
-                        Text("还没有回忆内容")
+                        Text(aurumText(store.language, "还没有回忆内容", "No memories yet"))
                             .font(.headline)
                         Text(aurumText(store.language, "写下一段文字、放一张照片，把值得记住的时刻留在这里。", "Write a few words or add a photo to keep the moments worth remembering."))
                             .font(.caption)
@@ -91,7 +91,7 @@ struct MemoryView: View {
                 Button {
                     showPublishSheet = true
                 } label: {
-                    Label("发布回忆", systemImage: "plus")
+                    Label(aurumText(store.language, "发布回忆", "New memory"), systemImage: "plus")
                 }
                 .disabled(!store.isBound)
             }
@@ -123,12 +123,12 @@ struct MemoryView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("建立唯一连接后生成专属双星标识")
+                    Text(aurumText(store.language, "建立唯一连接后生成专属双星标识", "Pair with your partner to generate your binary star"))
                         .font(.headline)
                 }
             }
             Spacer()
-            Button("打开星图") {
+            Button(aurumText(store.language, "打开星图", "Open star map")) {
                 showConstellationSheet = true
             }
             .buttonStyle(.bordered)
@@ -149,13 +149,13 @@ struct MemoryView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AurumColors.accent(for: scheme))
                 if store.bookEligibility.unlocked {
-                    Text("已满一个自然年 · 实体纪念书生成器已解锁")
+                    Text(aurumText(store.language, "已满一个自然年 · 实体纪念书生成器已解锁", "One full year reached · Keepsake book unlocked"))
                         .font(.headline)
                 } else if let days = store.bookEligibility.daysRemaining {
                     Text("距离一周年解锁还差 \(days) 天")
                         .font(.headline)
                 } else {
-                    Text("等待建立唯一连接以开始计时")
+                    Text(aurumText(store.language, "等待建立唯一连接以开始计时", "Pair to start your anniversary countdown"))
                         .font(.headline)
                 }
                 Text((store.bookEligibility.reason ?? "") + "（个人数据导出永不受一年限制）")
@@ -163,7 +163,7 @@ struct MemoryView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("查看纪念书") {
+            Button(aurumText(store.language, "查看纪念书", "View keepsake book")) {
                 showBookSheet = true
             }
             .buttonStyle(.borderedProminent)
@@ -213,7 +213,7 @@ struct MemoryView: View {
                 Divider()
                 HStack(spacing: 14) {
                     Text("评论 \(item.commentsCount ?? 0)").font(.caption).foregroundStyle(.secondary)
-                    Button("写评论") {
+                    Button(aurumText(store.language, "写评论", "Comment")) {
                         commentingEntryId = (commentingEntryId == item.memoryId) ? nil : item.memoryId
                     }
                     .buttonStyle(.borderless)
@@ -222,9 +222,9 @@ struct MemoryView: View {
                 }
                 if commentingEntryId == item.memoryId {
                     HStack {
-                        TextField("写下给彼此的评论…", text: $commentDraft)
+                        TextField(aurumText(store.language, "写下给彼此的评论…", "Write a comment…"), text: $commentDraft)
                             .textFieldStyle(.roundedBorder)
-                        Button("发送") {
+                        Button(aurumText(store.language, "发送", "Send")) {
                             let c = commentDraft
                             commentDraft = ""
                             commentingEntryId = nil
@@ -260,21 +260,21 @@ private struct PublishMemorySheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("发布私人回忆（纯文字一级支持）").font(.title3.weight(.semibold))
+                Text(aurumText(store.language, "发布私人回忆（纯文字一级支持）", "Publish private memory")).font(.title3.weight(.semibold))
                 Spacer()
-                Button("取消") { dismiss() }
+                Button(aurumText(store.language, "取消", "Cancel")) { dismiss() }
             }
 
-            TextField("标题（可选）", text: $title).textFieldStyle(.roundedBorder)
+            TextField(aurumText(store.language, "标题（可选）", "Title (optional)"), text: $title).textFieldStyle(.roundedBorder)
 
             HStack {
-                Picker("类型", selection: $kind) {
-                    Text("故事").tag("story")
-                    Text("纯文字").tag("text")
-                    Text("日记").tag("diary")
-                    Text("长文").tag("long_article")
-                    Text("照片 / 图文").tag("photo")
-                    Text("声音档案").tag("audio")
+                Picker(aurumText(store.language, "类型", "Type"), selection: $kind) {
+                    Text(aurumText(store.language, "故事", "Story")).tag("story")
+                    Text(aurumText(store.language, "纯文字", "Text")).tag("text")
+                    Text(aurumText(store.language, "日记", "Journal")).tag("diary")
+                    Text(aurumText(store.language, "长文", "Essay")).tag("long_article")
+                    Text(aurumText(store.language, "照片 / 图文", "Photo")).tag("photo")
+                    Text(aurumText(store.language, "声音档案", "Voice note")).tag("audio")
                 }
                 .frame(width: 240)
                 DatePicker("纪念日期", selection: $memoryDate, displayedComponents: .date)
@@ -287,7 +287,7 @@ private struct PublishMemorySheet: View {
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
 
             HStack {
-                Button("选择照片 / 音视频（可选）") {
+                Button(aurumText(store.language, "选择照片 / 音视频（可选）", "Choose photo or media (optional)")) {
                     let panel = NSOpenPanel()
                     panel.allowsMultipleSelection = true
                     panel.canChooseDirectories = false
@@ -299,14 +299,14 @@ private struct PublishMemorySheet: View {
                     Text("已附加 \(mediaURLs.count) 个原文件").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Toggle("自动剥离照片 GPS/EXIF 元数据", isOn: $stripExif)
+                Toggle(aurumText(store.language, "自动剥离照片 GPS/EXIF 元数据", "Strip photo GPS/EXIF metadata"), isOn: $stripExif)
                     .font(.caption)
             }
 
             HStack {
-                Toggle("同时加入收藏", isOn: $star)
+                Toggle(aurumText(store.language, "同时加入收藏", "Also add to favorites"), isOn: $star)
                 Spacer()
-                Button("发布至 Memory") {
+                Button(aurumText(store.language, "发布至 Memory", "Publish to Memory")) {
                     let f = DateFormatter()
                     f.dateFormat = "yyyy-MM-dd"
                     Task {
@@ -368,7 +368,7 @@ private struct LiberMemoriaeSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("关闭") { dismiss() }
+                Button(aurumText(store.language, "关闭", "Close")) { dismiss() }
             }
 
             Divider()
@@ -376,32 +376,32 @@ private struct LiberMemoriaeSheet: View {
             HSplitView {
                 // Left: native book editor & export controls
                 Form {
-                    Section("一周年资格验证") {
-                        LabeledContent("解锁状态", value: store.bookEligibility.unlocked ? "已解锁" : "未满一年（已锁定）")
+                    Section(aurumText(store.language, "一周年资格验证", "One-year eligibility")) {
+                        LabeledContent(aurumText(store.language, "解锁状态", "Status"), value: store.bookEligibility.unlocked ? "已解锁" : "未满一年（已锁定）")
                         if let days = store.bookEligibility.daysRemaining {
-                            LabeledContent("剩余天数", value: "\(days) 天")
+                            LabeledContent(aurumText(store.language, "剩余天数", "Days remaining"), value: "\(days) 天")
                         }
                         if let reason = store.bookEligibility.reason {
                             Text(reason).font(.caption).foregroundStyle(.secondary)
                         }
                     }
 
-                    Section("书籍编辑与模板") {
-                        TextField("书名", text: $bookTitle)
-                        Picker("印刷模板", selection: $selectedTemplateId) {
+                    Section(aurumText(store.language, "书籍编辑与模板", "Book editor & template")) {
+                        TextField(aurumText(store.language, "书名", "Book title"), text: $bookTitle)
+                        Picker(aurumText(store.language, "印刷模板", "Print template"), selection: $selectedTemplateId) {
                             ForEach(availableTemplates) { tpl in
                                 Text(tpl.name).tag(tpl.id)
                             }
                         }
-                        Picker("成书开本", selection: $pageSize) {
+                        Picker(aurumText(store.language, "成书开本", "Page size"), selection: $pageSize) {
                             Text("A5（精装推荐）").tag("A5")
                             Text("B5").tag("B5")
                             Text("A4").tag("A4")
                         }
-                        TextField("序言 / 寄语", text: $preface, axis: .vertical).lineLimit(2...4)
+                        TextField(aurumText(store.language, "序言 / 寄语", "Preface / dedication"), text: $preface, axis: .vertical).lineLimit(2...4)
                     }
 
-                    Section("导出隐私提示（必读）") {
+                    Section(aurumText(store.language, "导出隐私提示（必读）", "Export privacy notice")) {
                         Toggle("我已知晓：导出的普通印刷 PDF 将脱离应用端到端加密保护，后续保管由本人负责", isOn: $ackUnencrypted)
                             .font(.caption)
                         Button("生成印刷级 PDF 与 EPUB（含出血/装订边距/书脊/预检）") {
@@ -487,7 +487,7 @@ private struct ConstellationSheet: View {
                     }
                 }
                 Spacer()
-                Button("关闭") { dismiss() }
+                Button(aurumText(store.language, "关闭", "Close")) { dismiss() }
             }
             ConstellationCanvas(map: map, compact: false)
                 .frame(maxWidth: .infinity)

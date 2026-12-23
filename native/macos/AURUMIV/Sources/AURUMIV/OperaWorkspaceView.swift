@@ -15,7 +15,7 @@ struct OperaWorkspaceView: View {
                         .font(.system(.title3, design: .serif).weight(.semibold))
                         .tracking(1.5)
                         .foregroundStyle(AurumColors.accent(for: scheme))
-                    Text("工作空间")
+                    Text(aurumText(store.language, "工作空间", "Workspace"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -38,7 +38,7 @@ struct OperaWorkspaceView: View {
 
                 Divider()
                 DeskSyncButton(engine:store.operaEngine) { store.reloadOperaWorkspace() }.padding(8)
-                Button("切换空间") {
+                Button(aurumText(store.language, "切换空间", "Switch space")) {
                     store.returnToModeChooser()
                 }
                 .buttonStyle(.borderless)
@@ -50,7 +50,7 @@ struct OperaWorkspaceView: View {
             case .work: Desk(tab: .work).id(AurumOperaTab.work)
             case .docs: Desk(tab: .docs).id(AurumOperaTab.docs)
             case .tasks: Desk(tab: .tasks).id(AurumOperaTab.tasks)
-            case .meet: Desk(tab: .meet).id(AurumOperaTab.meet)
+            case .meet: OperaMeetingWorkspaceView(engine: store.operaMeetingEngine).id(AurumOperaTab.meet)
             case .me: OperaMePane()
             }
         }
@@ -71,8 +71,8 @@ private struct OperaWorkPane: View {
                 TextField(asLetter ? "工作书信…" : "工作消息…", text: $draft, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(2...5)
-                Toggle("书信", isOn: $asLetter).toggleStyle(.checkbox)
-                Button("发送") {
+                Toggle(aurumText(store.language, "书信", "Letters"), isOn: $asLetter).toggleStyle(.checkbox)
+                Button(aurumText(store.language, "发送", "Send")) {
                     let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !body.isEmpty else { return }
                     store.addOperaWork(body: body, kind: asLetter ? "work-letter" : "work")
@@ -94,11 +94,11 @@ private struct OperaWorkPane: View {
 
     private var relationToolbar: some View {
         HStack {
-            Button("建立协作") { _ = store.invokeOpera("rel establish peer-opera-counterpart") }
-            Button("邀请") { _ = store.invokeOpera("rel invite") }
-            Button("暂停") { _ = store.invokeOpera("rel pause") }
-            Button("继续") { _ = store.invokeOpera("rel resume") }
-            Button("结束协作", role: .destructive) { _ = store.invokeOpera("rel dissolve") }
+            Button(aurumText(store.language, "建立协作", "Start collaboration")) { _ = store.invokeOpera("rel establish peer-opera-counterpart") }
+            Button(aurumText(store.language, "邀请", "Invite")) { _ = store.invokeOpera("rel invite") }
+            Button(aurumText(store.language, "暂停", "Pause")) { _ = store.invokeOpera("rel pause") }
+            Button(aurumText(store.language, "继续", "Resume")) { _ = store.invokeOpera("rel resume") }
+            Button(aurumText(store.language, "结束协作", "End collaboration"), role: .destructive) { _ = store.invokeOpera("rel dissolve") }
             Text(store.operaMeta["rel_phase"] ?? "-")
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
@@ -117,9 +117,9 @@ private struct OperaDocsPane: View {
         VStack(alignment: .leading, spacing: 12) {
             header("文档", "管理文档内容和访问权限。")
             HStack {
-                TextField("标题", text: $title).textFieldStyle(.roundedBorder)
-                TextField("正文", text: $bodyText).textFieldStyle(.roundedBorder)
-                Button("导入") {
+                TextField(aurumText(store.language, "标题", "Title"), text: $title).textFieldStyle(.roundedBorder)
+                TextField(aurumText(store.language, "正文", "Body"), text: $bodyText).textFieldStyle(.roundedBorder)
+                Button(aurumText(store.language, "导入", "Import")) {
                     let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
                     let b = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !t.isEmpty, !b.isEmpty else { return }
@@ -134,20 +134,20 @@ private struct OperaDocsPane: View {
                     HStack {
                         Text(doc.title).font(.headline)
                         if doc.revoked {
-                            Text("已撤销").font(.caption2.monospaced()).foregroundStyle(.red)
+                            Text(aurumText(store.language, "已撤销", "Revoked")).font(.caption2.monospaced()).foregroundStyle(.red)
                         }
                         Spacer()
-                        Button("读") { _ = store.invokeOpera("doc read \(doc.id)") }
-                        Button("授权") { _ = store.invokeOpera("doc grant \(doc.id)") }
+                        Button(aurumText(store.language, "读", "Read")) { _ = store.invokeOpera("doc read \(doc.id)") }
+                        Button(aurumText(store.language, "授权", "Grant")) { _ = store.invokeOpera("doc grant \(doc.id)") }
                         if !doc.revoked {
-                            Button("撤权", role: .destructive) { store.revokeOperaDoc(id: doc.id) }
+                            Button(aurumText(store.language, "撤权", "Revoke"), role: .destructive) { store.revokeOperaDoc(id: doc.id) }
                         } else {
-                            Button("恢复") { _ = store.invokeOpera("doc restore \(doc.id)") }
+                            Button(aurumText(store.language, "恢复", "Restore")) { _ = store.invokeOpera("doc restore \(doc.id)") }
                         }
                     }
                     Text(doc.body).font(.body)
                     HStack {
-                        TextField("追加…", text: $appendText).textFieldStyle(.roundedBorder)
+                        TextField(aurumText(store.language, "追加…", "Append…"), text: $appendText).textFieldStyle(.roundedBorder)
                         Button("Append") {
                             let a = appendText.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !a.isEmpty else { return }
@@ -170,8 +170,8 @@ private struct OperaTasksPane: View {
         VStack(alignment: .leading, spacing: 12) {
             header("任务", "共同跟进约定、进度与交付。")
             HStack {
-                TextField("任务标题", text: $title).textFieldStyle(.roundedBorder)
-                Button("创建") {
+                TextField(aurumText(store.language, "任务标题", "Task title"), text: $title).textFieldStyle(.roundedBorder)
+                Button(aurumText(store.language, "创建", "Create")) {
                     let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !t.isEmpty else { return }
                     store.addOperaTask(title: t)
@@ -199,12 +199,12 @@ private struct OperaTasksPane: View {
                         Text(task.status).font(.caption.monospaced()).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("接受") { store.setOperaTaskStatus(id: task.id, status: "accepted") }
-                    Button("运行") { store.setOperaTaskStatus(id: task.id, status: "running") }
-                    Button("交付") { store.setOperaTaskStatus(id: task.id, status: "delivered") }
-                    Button("确认") { store.setOperaTaskStatus(id: task.id, status: "confirmed") }
+                    Button(aurumText(store.language, "接受", "Accept")) { store.setOperaTaskStatus(id: task.id, status: "accepted") }
+                    Button(aurumText(store.language, "运行", "Run")) { store.setOperaTaskStatus(id: task.id, status: "running") }
+                    Button(aurumText(store.language, "交付", "Deliver")) { store.setOperaTaskStatus(id: task.id, status: "delivered") }
+                    Button(aurumText(store.language, "确认", "Confirm")) { store.setOperaTaskStatus(id: task.id, status: "confirmed") }
                     Button("VHub Assign") { _ = store.invokeOpera("vhub assign \(task.id) counterpart") }
-                    Button("提交结果") { _ = store.invokeOpera("vhub result \(task.id) done") }
+                    Button(aurumText(store.language, "提交结果", "Submit result")) { _ = store.invokeOpera("vhub result \(task.id) done") }
                 }
             }
         }
@@ -221,23 +221,23 @@ private struct OperaMeetPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header("会议与约定", "结算功能仅供模拟，不涉及真实资金。")
-                GroupBox("会议") {
+                GroupBox(aurumText(store.language, "会议", "Meet")) {
                     VStack(alignment: .leading, spacing: 8) {
-                        TextField("会议 ID / 邀请名", text: $meetingId)
+                        TextField(aurumText(store.language, "会议 ID / 邀请名", "Meeting ID / invite"), text: $meetingId)
                             .textFieldStyle(.roundedBorder)
                         HStack {
-                            Button("邀请") {
+                            Button(aurumText(store.language, "邀请", "Invite")) {
                                 store.ensureOperaRelationActive()
                                 let id = meetingId.trimmingCharacters(in: .whitespacesAndNewlines)
                                 _ = store.invokeOpera(id.isEmpty ? "meet invite" : "meet invite \(id)")
                             }
-                            Button("加入") {
+                            Button(aurumText(store.language, "加入", "Join")) {
                                 store.ensureOperaRelationActive()
                                 let id = meetingId.trimmingCharacters(in: .whitespacesAndNewlines)
                                 _ = store.invokeOpera(id.isEmpty ? "meet join" : "meet join \(id)")
                             }
-                            Button("离开") { _ = store.invokeOpera("meet leave") }
-                            Button("检查参会资格") { _ = store.invokeOpera("meet congress-check") }
+                            Button(aurumText(store.language, "离开", "Leave")) { _ = store.invokeOpera("meet leave") }
+                            Button(aurumText(store.language, "检查参会资格", "Check eligibility")) { _ = store.invokeOpera("meet congress-check") }
                         }
                     }
                     .padding(6)
@@ -260,10 +260,10 @@ private struct OperaMeetPane: View {
                 }
                 .padding(.horizontal)
 
-                GroupBox("约定") {
+                GroupBox(aurumText(store.language, "约定", "Agreements")) {
                     HStack {
-                        TextField("合同草案", text: $contractBody).textFieldStyle(.roundedBorder)
-                        Button("创建草案") {
+                        TextField(aurumText(store.language, "合同草案", "Contract draft"), text: $contractBody).textFieldStyle(.roundedBorder)
+                        Button(aurumText(store.language, "创建草案", "Create draft")) {
                             store.ensureOperaRelationActive()
                             _ = store.invokeOpera("contract draft \(contractBody)")
                         }
@@ -285,7 +285,7 @@ private struct OperaMePane: View {
 
     var body: some View {
         Form {
-            Section("工作空间") {
+            Section(aurumText(store.language, "工作空间", "Workspace")) {
                 Text(aurumText(store.language, "工作资料与私人资料分开保存。", "Work data is stored separately from private data."))
             }
             #if DEBUG
@@ -307,7 +307,7 @@ private struct OperaMePane: View {
                     LabeledContent("格式", value: store.operaMeta["format"] ?? "aurum-opera-doc-v1")
                     LabeledContent("Prisma", value: "\(store.operaMeta["prisma"] ?? "0") / \(store.operaMeta["prisma_backend"] ?? "-")")
                     LabeledContent("Rel", value: store.operaMeta["rel_phase"] ?? "-")
-                    LabeledContent("会议", value: store.operaMeta["meet"] ?? "-")
+                    LabeledContent(aurumText(store.language, "会议", "Meet"), value: store.operaMeta["meet"] ?? "-")
                     LabeledContent("模拟金额", value: store.operaMeta["vtx"] ?? "-")
                     LabeledContent("VHub", value: store.operaMeta["vhub"] ?? "0")
                     Button("identity") { _ = store.invokeOpera("identity") }
@@ -321,7 +321,7 @@ private struct OperaMePane: View {
                                 .font(.caption2.monospaced())
                                 .textSelection(.enabled)
                             HStack {
-                                Button("建立协作") { _ = store.invokeOpera("fed establish") }
+                                Button(aurumText(store.language, "建立协作", "Start collaboration")) { _ = store.invokeOpera("fed establish") }
                                 Button("Treaty propose") { _ = store.invokeOpera("fed treaty propose") }
                                 Button("Treaty confirm") { _ = store.invokeOpera("fed treaty confirm") }
                             }
@@ -516,7 +516,7 @@ private struct Desk: View {
         .confirmationDialog("删除这条本机记录？",isPresented:Binding(get:{deleting != nil},set:{if !$0 {deleting=nil}}),titleVisibility:.visible,presenting:deleting) { item in
             Button("删除",role:.destructive) { do { try save(item,remove:true) } catch { failed=true } }
         }
-        .alert("未能保存更改，请检查可用空间后重试",isPresented:$failed) { Button("好") {} }
+        .alert("未能保存更改，请检查可用空间后重试",isPresented:$failed) { Button(aurumText(store.language, "好", "OK")) {} }
     }
     private func row(_ item:DeskItem) -> some View {
         HStack(alignment:.top,spacing:12) {
@@ -579,7 +579,7 @@ private struct DeskEditor: View {
             }
             if editable {
                 if tab == .docs || tab == .tasks {
-                    TextField("标题",text:$item.title).textFieldStyle(.roundedBorder).accessibilityIdentifier("desk.title")
+                    TextField(aurumText(AurumAppStore.shared.language, "标题", "Title"),text:$item.title).textFieldStyle(.roundedBorder).accessibilityIdentifier("desk.title")
                 }
                 if tab == .tasks {
                     Picker("状态",selection:$item.status) {

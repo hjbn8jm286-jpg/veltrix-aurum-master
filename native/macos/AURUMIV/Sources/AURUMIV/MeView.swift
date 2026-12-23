@@ -26,42 +26,42 @@ struct MeView: View {
             Section(aurumText(store.language, "两个人的连接", "Connection for two")) {
                 if store.zeroPythonMode { ConnectionShortcut(relay:store.nativeRelay,english:!store.language.isChinese) }
                 if store.isBound, let b = store.bindingStatus.binding {
-                    LabeledContent("连接状态", value: "已配对")
-                    LabeledContent("对方", value: b.peerDisplayName ?? "已配对")
+                    LabeledContent(aurumText(store.language, "连接状态", "Connection status"), value: "已配对")
+                    LabeledContent(aurumText(store.language, "对方", "Partner"), value: b.peerDisplayName ?? "已配对")
                     if let dom = store.aurumDomain {
-                        if let mail=dom.myVmailAddress { LabeledContent("私人信箱",value:mail) }
+                        if let mail=dom.myVmailAddress { LabeledContent(aurumText(store.language, "私人信箱", "Private mailbox"),value:mail) }
                         HStack {
-                            TextField("提议双方确认的自定义别名", text: $customAliasInput)
-                            Button("提议") {
+                            TextField(aurumText(store.language, "提议双方确认的自定义别名", "Propose custom alias"), text: $customAliasInput)
+                            Button(aurumText(store.language, "提议", "Propose")) {
                                 let a = customAliasInput
                                 customAliasInput = ""
                                 Task { await store.proposeCustomDomainAlias(a) }
                             }
                             .disabled(customAliasInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             if dom.pendingCustomAlias != nil {
-                                Button("确认对方提议") {
+                                Button(aurumText(store.language, "确认对方提议", "Confirm proposal")) {
                                     Task { await store.confirmCustomDomainAlias() }
                                 }
                             }
                         }
                     }
-                    Button("解除唯一绑定（任意一方可独立退出）", role: .destructive) {
+                    Button(aurumText(store.language, "解除唯一绑定（任意一方可独立退出）", "Unbind (either person can leave independently)"), role: .destructive) {
                         showUnbindConfirm = true
                     }
                 } else {
-                    LabeledContent("连接状态", value: "等待配对")
+                    LabeledContent(aurumText(store.language, "连接状态", "Connection status"), value: "等待配对")
                     if !store.zeroPythonMode {
-                        Button("邀请或接受配对") { legacy = .invite }
+                        Button(aurumText(store.language, "邀请或接受配对", "Invite or accept pairing")) { legacy = .invite }
                     }
                 }
             }
 
-            Section("安全验证与已授权设备") {
+            Section(aurumText(store.language, "安全验证与已授权设备", "Security verification & authorized devices")) {
                 if store.zeroPythonMode {
                     Text("可在「两个人的连接」查看和核对安全码。")
                 } else if !store.safetyNumber.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("双方安全号码（60 位指纹）").font(.caption).foregroundStyle(.secondary)
+                        Text(aurumText(store.language, "双方安全号码（60 位指纹）", "Safety number (60-digit fingerprint)")).font(.caption).foregroundStyle(.secondary)
                         Text(store.safetyNumber)
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
@@ -73,14 +73,14 @@ struct MeView: View {
                             .foregroundStyle(store.safetyVerified ? .green : .orange)
                             Spacer()
                             if !store.safetyVerified {
-                                Button("标记已核验") {
+                                Button(aurumText(store.language, "标记已核验", "Mark verified")) {
                                     Task { await store.markSafetyVerified() }
                                 }
                             }
                         }
                     }
                 } else {
-                    Text("建立唯一绑定后显示双方安全号码。").font(.caption).foregroundStyle(.secondary)
+                    Text(aurumText(store.language, "建立唯一绑定后显示双方安全号码。", "Safety number appears after pairing.")).font(.caption).foregroundStyle(.secondary)
                 }
 
                 ForEach(store.devices) { dev in
@@ -91,7 +91,7 @@ struct MeView: View {
                         }
                         Spacer()
                         if dev.status == "active" && dev.deviceId != store.identity?.deviceId {
-                            Button("撤销设备", role: .destructive) {
+                            Button(aurumText(store.language, "撤销设备", "Revoke device"), role: .destructive) {
                                 Task { await store.revokeDevice(dev.deviceId) }
                             }
                         }
@@ -150,8 +150,8 @@ struct MeView: View {
 
             Section(aurumText(store.language, "加密备份与数据主权", "Encrypted backup & data sovereignty")) {
                 HStack {
-                    SecureField("设置备份加密口令（≥ 8 位）", text: $backupPassphrase)
-                    Button("导出加密备份…") {
+                    SecureField(aurumText(store.language, "设置备份加密口令（≥ 8 位）", "Backup passphrase (≥ 8 chars)"), text: $backupPassphrase)
+                    Button(aurumText(store.language, "导出加密备份…", "Export encrypted backup…")) {
                         let panel = NSSavePanel()
                         panel.nameFieldStringValue = "aurum-iv-encrypted-backup.aurumbak"
                         if panel.runModal() == .OK, let url = panel.url {
@@ -161,7 +161,7 @@ struct MeView: View {
                         }
                     }
                     .disabled(backupPassphrase.count < 8)
-                    Button("恢复加密备份…") {
+                    Button(aurumText(store.language, "恢复加密备份…", "Restore encrypted backup…")) {
                         let panel = NSOpenPanel()
                         panel.allowsMultipleSelection = false
                         panel.canChooseDirectories = false
@@ -174,7 +174,7 @@ struct MeView: View {
                     .disabled(backupPassphrase.count < 8)
                 }
                 if store.zeroPythonMode && store.productMode == .vita {
-                    Button("只验证备份与附件…") {
+                    Button(aurumText(store.language, "只验证备份与附件…", "Verify backup & attachments…")) {
                         let panel = NSOpenPanel()
                         if panel.runModal() == .OK, let url = panel.url {
                             let bp = backupPassphrase
@@ -185,7 +185,7 @@ struct MeView: View {
                     Text("导出前请发完待发项目。迁移备份包含聊天、书信、共享记录和可用附件。请在未配对的空资料库恢复，随后重新配对。原设备会话不会启用。").font(.caption)
                     Text("系统通知只提示有新消息，始终隐藏消息正文。").font(.caption)
                 }
-                Button("导出个人明文归档（永不受一年纪念书限制）…") {
+                Button(aurumText(store.language, "导出个人明文归档（永不受一年纪念书限制）…", "Export personal plaintext archive…")) {
                     let panel = NSSavePanel()
                     panel.nameFieldStringValue = "aurum-iv-personal-archive.json"
                     if panel.runModal() == .OK, let url = panel.url {
@@ -218,10 +218,10 @@ struct MeView: View {
         .navigationTitle(aurumText(store.language,"我的","Me"))
         .navigationSubtitle("个人资料与隐私")
         .confirmationDialog("确认解除当前唯一绑定？", isPresented: $showUnbindConfirm, titleVisibility: .visible) {
-            Button("确认独立解除绑定", role: .destructive) {
+            Button(aurumText(store.language, "确认独立解除绑定", "Confirm independent unbind"), role: .destructive) {
                 Task { await store.unbindRelationship() }
             }
-            Button("取消", role: .cancel) {}
+            Button(aurumText(store.language, "取消", "Cancel"), role: .cancel) {}
         } message: {
             Text("解除绑定不需要对方批准。解绑后将停止新消息与旧关系未来书信投递，旧专属域名永久退役，但你仍可导出有权访问的个人历史数据。")
         }
@@ -235,7 +235,7 @@ struct QuietHoursControls: View {
     @State private var end: String = "08:00"
 
     var body: some View {
-        Toggle("安静时段", isOn: Binding(
+        Toggle(aurumText(store.language, "安静时段", "Quiet hours"), isOn: Binding(
             get: { store.quietPrefs.quietHours.enabled },
             set: { enabled in
                 Task {
@@ -252,9 +252,9 @@ struct QuietHoursControls: View {
             end = store.quietPrefs.quietHours.end
         }
         if store.quietPrefs.quietHours.enabled {
-            TextField("开始（HH:mm）", text: $start)
+            TextField(aurumText(store.language, "开始（HH:mm）", "Start (HH:mm)"), text: $start)
                 .onSubmit { saveClocks() }
-            TextField("结束（HH:mm）", text: $end)
+            TextField(aurumText(store.language, "结束（HH:mm）", "End (HH:mm)"), text: $end)
                 .onSubmit { saveClocks() }
             Text("时段内不弹出状态横幅。消息、信件仍会收下。跨午夜（如 22:00–08:00）有效。")
                 .font(.caption)
@@ -284,14 +284,14 @@ struct LegacyInvitation: View {
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:16) {
-                HStack { Text("两个人的连接").font(.title); Spacer(); Button("关闭") { dismiss() } }
-                Picker("操作",selection:$sending) {
-                    Text("邀请对方").tag(true)
-                    Text("接受邀请").tag(false)
+                HStack { Text(aurumText(store.language, "两个人的连接", "Connection for two")).font(.title); Spacer(); Button(aurumText(store.language, "关闭", "Close")) { dismiss() } }
+                Picker(aurumText(store.language, "操作", "Action"),selection:$sending) {
+                    Text(aurumText(store.language, "邀请对方", "Invite partner")).tag(true)
+                    Text(aurumText(store.language, "接受邀请", "Accept invitation")).tag(false)
                 }.pickerStyle(.segmented)
                 Text("只把邀请交给本人。配对后，请通过可信渠道逐组核对安全码。")
             if sending {
-            Button("生成邀请码") {
+            Button(aurumText(store.language, "生成邀请码", "Generate invite code")) {
                 Task { await store.createInvite(ttlHours: 24) }
             }
             .buttonStyle(.borderedProminent)
@@ -305,7 +305,7 @@ struct LegacyInvitation: View {
                     Text("邀请密语：\(inv.inviteToken ?? "")")
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
-                    Button("复制邀请信息") {
+                    Button(aurumText(store.language, "复制邀请信息", "Copy invite details")) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(
                             "code=\(inv.inviteCode ?? "") token=\(inv.inviteToken ?? "")",
@@ -324,7 +324,7 @@ struct LegacyInvitation: View {
                         }
                         Spacer()
                         if inv.status == "accepted" {
-                            Button("确认配对") {
+                            Button(aurumText(store.language, "确认配对", "Confirm pairing")) {
                                 Task { await store.confirmInvite(inviteId: inv.inviteId, expectedInviteeVid: inv.inviteeVid) }
                             }
                             .buttonStyle(.borderedProminent)
@@ -337,9 +337,9 @@ struct LegacyInvitation: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("接受对方邀请").font(.subheadline.weight(.medium))
                 HStack {
-                    TextField("邀请码", text: $acceptCode)
+                    TextField(aurumText(store.language, "邀请码", "Invite code"), text: $acceptCode)
                     TextField("邀请密语", text: $acceptToken)
-                    Button("接受") {
+                    Button(aurumText(store.language, "接受", "Accept")) {
                         let c = acceptCode
                         let t = acceptToken
                         Task { await store.acceptInvite(code: c, token: t) }

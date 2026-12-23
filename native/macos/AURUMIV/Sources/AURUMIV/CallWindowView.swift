@@ -75,7 +75,7 @@ struct CallWindowView: View {
                 let fromStore = store.devices.filter { $0.status == "active" }.map(\.deviceId)
                 let ids = Array(roster.intersection(fromStore)).filter { $0 != store.identity?.deviceId }.sorted()
                 if mediaBridge.awaitingHandoff {
-                    Button("取消接力，留在本机") {
+                    Button(aurumText(store.language, "取消接力，留在本机", "Cancel handoff, stay here")) {
                         mediaBridge.cancelHandoff()
                         mediaBridge.continuumStatusLine = "已取消接力，本机继续通话"
                     }
@@ -94,7 +94,7 @@ struct CallWindowView: View {
                     AurumCallMediaBridge.shared.announceContinuumRoster()
                 }
             } label: {
-                Label("转到另一台设备", systemImage: "arrow.triangle.branch")
+                Label(aurumText(store.language, "转到另一台设备", "Move to another device"), systemImage: "arrow.triangle.branch")
             }
             .help("仅限已授权且版本兼容的设备。等待确认时保留本机通话。")
         }

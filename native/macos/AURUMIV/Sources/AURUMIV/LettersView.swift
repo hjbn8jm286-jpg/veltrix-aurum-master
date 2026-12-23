@@ -48,9 +48,9 @@ struct LettersView: View {
                         Image(systemName: "envelope.open")
                             .font(.largeTitle)
                             .foregroundStyle(.secondary)
-                        Text("还没有私人书信")
+                        Text(aurumText(store.language, "还没有私人书信", "No private letters yet"))
                             .font(.headline)
-                        Text("无需填写收件人，默认通过独立私人邮件域寄给当前唯一连接对象。")
+                        Text(aurumText(store.language, "无需填写收件人，默认通过独立私人邮件域寄给当前唯一连接对象。", "No recipient needed — letters go directly to your bound partner."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -112,14 +112,14 @@ struct LettersView: View {
                                     )
                                 }
                             } label: {
-                                Label("保存至 Memory", systemImage: "bookmark")
+                                Label(aurumText(store.language, "保存至 Memory", "Save to Memory"), systemImage: "bookmark")
                             }
                             .disabled(letter.locked == true)
 
                             Button {
                                 exportLetter(letter)
                             } label: {
-                                Label("导出", systemImage: "square.and.arrow.up")
+                                Label(aurumText(store.language, "导出", "Export"), systemImage: "square.and.arrow.up")
                             }
                             .disabled(letter.locked == true)
                         }
@@ -157,7 +157,7 @@ struct LettersView: View {
                 .background(AurumColors.canvas(for: scheme))
             } else {
                 VStack(spacing: 12) {
-                    Text("选择一封书信阅读，或点击右上角写一封信。")
+                    Text(aurumText(store.language, "选择一封书信阅读，或点击右上角写一封信。", "Select a letter to read, or write a new one."))
                         .foregroundStyle(.secondary)
                     if let addr = store.aurumDomain?.myVmailAddress {
                         Text("你的独立私人邮件地址：\(addr)")
@@ -178,13 +178,13 @@ struct LettersView: View {
                 Button {
                     showCapsuleSheet = true
                 } label: {
-                    Label("时间胶囊", systemImage: "lock.rectangle.on.rectangle")
+                    Label(aurumText(store.language, "时间胶囊", "Time capsule"), systemImage: "lock.rectangle.on.rectangle")
                 }
                 .disabled(!store.isBound)
                 Button {
                     showComposeSheet = true
                 } label: {
-                    Label("写一封信", systemImage: "square.and.pencil")
+                    Label(aurumText(store.language, "写一封信", "Write a letter"), systemImage: "square.and.pencil")
                 }
                 .disabled(!store.isBound)
             }
@@ -223,16 +223,16 @@ private struct CreateTimeCapsuleSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("创建时间胶囊").font(.title3.weight(.semibold))
+                    Text(aurumText(store.language, "创建时间胶囊", "Create time capsule")).font(.title3.weight(.semibold))
                     Text("密封给未来的你们 · \(store.peerDisplayName)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("取消") { dismiss() }
+                Button(aurumText(store.language, "取消", "Cancel")) { dismiss() }
             }
 
-            TextField("标题", text: $title)
+            TextField(aurumText(store.language, "标题", "Title"), text: $title)
                 .textFieldStyle(.roundedBorder)
 
             TextEditor(text: $message)
@@ -248,7 +248,7 @@ private struct CreateTimeCapsuleSheet: View {
 
             HStack {
                 Spacer()
-                Button("密封时间胶囊") {
+                Button(aurumText(store.language, "密封时间胶囊", "Seal time capsule")) {
                     Task {
                         let ok = await store.createTimeCapsule(
                             title: title,
@@ -281,7 +281,7 @@ private struct ComposeLetterSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("撰写私人书信").font(.title3.weight(.semibold))
+                    Text(aurumText(store.language, "撰写私人书信", "Write a private letter")).font(.title3.weight(.semibold))
                     Text(aurumText(
                         store.language,
                         "默认收件人：\(store.peerDisplayName) · 仅限当前独立私人邮件域（禁止抄送、密送与群发）",
@@ -291,16 +291,16 @@ private struct ComposeLetterSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("取消") { dismiss() }
+                Button(aurumText(store.language, "取消", "Cancel")) { dismiss() }
             }
 
-            TextField("书信标题", text: $title)
+            TextField(aurumText(store.language, "书信标题", "Letter subject"), text: $title)
                 .textFieldStyle(.roundedBorder)
 
-            Picker("信纸样式", selection: $stationery) {
-                Text("古典象牙白").tag("ivory_parchment")
-                Text("曜石深墨").tag("obsidian_folio")
-                Text("古典金边").tag("gold_seal")
+            Picker(aurumText(store.language, "信纸样式", "Stationery"), selection: $stationery) {
+                Text(aurumText(store.language, "古典象牙白", "Classic Ivory")).tag("ivory_parchment")
+                Text(aurumText(store.language, "曜石深墨", "Obsidian Ink")).tag("obsidian_folio")
+                Text(aurumText(store.language, "古典金边", "Gilded Classic")).tag("gold_seal")
             }
             .pickerStyle(.segmented)
 
@@ -310,16 +310,16 @@ private struct ComposeLetterSheet: View {
                 .padding(6)
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
 
-            Toggle("设定为未来书信（定时投递）", isOn: $scheduleFuture)
+            Toggle(aurumText(store.language, "设定为未来书信（定时投递）", "Schedule as future letter"), isOn: $scheduleFuture)
             if scheduleFuture {
                 DatePicker("预计送达时间", selection: $deliverDate, in: Date()...)
-                Text("说明：未来书信采用服务端/客户端定时投递机制，并非密码学时间锁。")
+                Text(aurumText(store.language, "说明：未来书信采用服务端/客户端定时投递机制，并非密码学时间锁。", "Note: Scheduled delivery uses timed dispatch, not a cryptographic time-lock."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             HStack {
-                Button("存草稿") {
+                Button(aurumText(store.language, "存草稿", "Save draft")) {
                     Task {
                         await store.saveLetterDraft(title: title.isEmpty ? "草稿" : title, body: bodyText)
                         dismiss()

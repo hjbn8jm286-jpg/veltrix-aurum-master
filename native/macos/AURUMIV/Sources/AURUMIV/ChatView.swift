@@ -72,7 +72,7 @@ struct ChatView: View {
                                 openWindow(id: "call-window")
                             }
                         } label: {
-                            Label("语音通话", systemImage: "phone")
+                            Label(aurumText(store.language, "语音通话", "Voice call"), systemImage: "phone")
                         }
                         Button {
                             Task {
@@ -80,21 +80,21 @@ struct ChatView: View {
                                 openWindow(id: "call-window")
                             }
                         } label: {
-                            Label("视频通话", systemImage: "video")
+                            Label(aurumText(store.language, "视频通话", "Video call"), systemImage: "video")
                         }
                         Divider()
                         Button { openWindow(id:"relay-settings") } label: {
-                            Label("互联网通话", systemImage: "globe")
+                            Label(aurumText(store.language, "互联网通话", "Internet call"), systemImage: "globe")
                         }
                     } label: {
-                        Label("通话", systemImage: "phone")
+                        Label(aurumText(store.language, "通话", "Call"), systemImage: "phone")
                     }
                     .help("语音、视频或互联网通话")
 
                     Button {
                         showCollabSheet = true
                     } label: {
-                        Label("双人协作", systemImage: "checklist")
+                        Label(aurumText(store.language, "双人协作", "Co-work"), systemImage: "checklist")
                     }
                     .help("共同笔记 · 共同日历 · 共同待办")
                 }
@@ -164,8 +164,8 @@ struct ChatView: View {
             Divider()
 
             if !store.isBound {
-                Text("历史记录仅供查看。").font(.callout)
-                Button("重新配对") { pairing = .resume }.padding()
+                Text(aurumText(store.language, "历史记录仅供查看。", "History is read-only.")).font(.callout)
+                Button(aurumText(store.language, "重新配对", "Pair again")) { pairing = .resume }.padding()
             } else { composer }
         }
     }
@@ -178,7 +178,7 @@ struct ChatView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer()
-                    Button("取消") { store.replyingTo = nil }
+                    Button(aurumText(store.language, "取消", "Cancel")) { store.replyingTo = nil }
                         .buttonStyle(.borderless)
                         .font(.caption)
                 }
@@ -187,11 +187,11 @@ struct ChatView: View {
                 .background(AurumColors.card(for: scheme))
             } else if store.editingMessage != nil {
                 HStack {
-                    Text("正在编辑消息…")
+                    Text(aurumText(store.language, "正在编辑消息…", "Editing message…"))
                         .font(.caption)
                         .foregroundStyle(AurumColors.accent(for: scheme))
                     Spacer()
-                    Button("取消编辑") {
+                    Button(aurumText(store.language, "取消编辑", "Cancel edit")) {
                         store.editingMessage = nil
                         draftText = ""
                     }
@@ -217,13 +217,13 @@ struct ChatView: View {
                         .disabled(store.rtcSession?.active == true)
                 }
 
-                TextField("输入端到端加密消息…（⌘↩ 发送）", text: $draftText, axis: .vertical)
+                TextField(aurumText(store.language, "输入端到端加密消息…（⌘↩ 发送）", "Write an encrypted message… (⌘↩ to send)"), text: $draftText, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1...5)
                     .onSubmit { sendDraft() }
                     .accessibilityIdentifier("chat-input")
 
-                Button("发送") {
+                Button(aurumText(store.language, "发送", "Send")) {
                     sendDraft()
                 }
                 .buttonStyle(.borderedProminent)
@@ -252,7 +252,7 @@ struct ChatView: View {
                     }
 
                     if msg.recalled == true {
-                        Text("消息已撤回（无法删除对方此前已保存或截图的内容）")
+                        Text(aurumText(store.language, "消息已撤回（无法删除对方此前已保存或截图的内容）", "Message recalled (cannot remove copies already saved by the other person)"))
                             .italic()
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -277,7 +277,7 @@ struct ChatView: View {
                                 ClipMessageButton(relay:store.nativeRelay,id:msg.msgId,mime:att.mimeType)
                                     .buttonStyle(.bordered)
                             } else {
-                                Button("预览") {
+                                Button(aurumText(store.language, "预览", "Preview")) {
                                     Task {
                                         if let url = await store.downloadAttachment(msgId: msg.msgId) {
                                             previewMediaURL = url
@@ -317,13 +317,13 @@ struct ChatView: View {
                 )
                 .shadow(color:Color.black.opacity(scheme == .dark ? 0.16 : 0.05),radius:3,y:1)
                 .contextMenu {
-                    Button("引用回复") { store.replyingTo = msg }.disabled(!store.isBound || msg.recalled == true)
+                    Button(aurumText(store.language, "引用回复", "Reply")) { store.replyingTo = msg }.disabled(!store.isBound || msg.recalled == true)
                     if let t = msg.text, !t.isEmpty {
-                        Button("复制文本") {
+                        Button(aurumText(store.language, "复制文本", "Copy text")) {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(t, forType: .string)
                         }
-                        Button("珍藏至 Memory") {
+                        Button(aurumText(store.language, "珍藏至 Memory", "Save to Memory")) {
                             Task {
                                 await store.publishMemory(
                                     title: "精选聊天片段",
@@ -344,16 +344,16 @@ struct ChatView: View {
                         }
                     }
                     if isOut && msg.recalled != true && msg.attachment == nil {
-                        Button("编辑消息") {
+                        Button(aurumText(store.language, "编辑消息", "Edit message")) {
                             store.editingMessage = msg
                             draftText = msg.text ?? ""
                         }
-                        Button("撤回消息") {
+                        Button(aurumText(store.language, "撤回消息", "Recall message")) {
                             Task { await store.recallMessage(msg.msgId) }
                         }
                     }
                     Divider()
-                    Button("仅本地删除", role: .destructive) {
+                    Button(aurumText(store.language, "仅本地删除", "Delete locally"), role: .destructive) {
                         Task { await store.deleteLocalMessage(msg.msgId) }
                     }
                 }
@@ -363,14 +363,14 @@ struct ChatView: View {
                         Image(systemName: "star.fill").font(.caption2).foregroundStyle(AurumColors.accent(for: scheme))
                     }
                     if msg.edited == true {
-                        Text("已编辑").font(.caption2).foregroundStyle(.secondary)
+                        Text(aurumText(store.language, "已编辑", "Edited")).font(.caption2).foregroundStyle(.secondary)
                     }
                     if let reactions = msg.reactions, !reactions.isEmpty {
                         Text(reactions.values.joined(separator: " ")).font(.caption2)
                     }
                     Text(shortTime(msg.createdAt)).font(.caption2).foregroundStyle(.secondary)
                     if !isOut, store.zeroPythonMode, store.quietPrefs.readReceiptsEnabled, !store.readSent.contains(msg.msgId) {
-                        Button("发送已读回执") { store.nativeRelay.read(msg.msgId) }.font(.caption2)
+                        Button(aurumText(store.language, "发送已读回执", "Send read receipt")) { store.nativeRelay.read(msg.msgId) }.font(.caption2)
                     }
                     if isOut, let ds = msg.deliveryState {
                         Text(deliveryLabel(ds)).font(.caption2).foregroundStyle(.secondary)

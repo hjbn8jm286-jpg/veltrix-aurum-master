@@ -156,14 +156,14 @@ struct RootView: View {
             Image(systemName: "lock.shield")
                 .font(.system(size: 44))
                 .foregroundStyle(AurumColors.accent(for: scheme))
-            Text("AURUM IV 已锁定")
+            Text(aurumText(store.language, "AURUM IV 已锁定", "AURUM IV is locked"))
                 .font(.title2.weight(.semibold))
             Text(store.productMode == .opera
                  ? "请验证身份以解锁专业工作空间"
                  : "请使用触控 ID 或 macOS 密码解锁私人通信空间")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            Button("验证身份并解锁") {
+            Button(aurumText(store.language, "验证身份并解锁", "Authenticate to unlock")) {
                 Task { await store.unlockWithBiometrics() }
             }
             .buttonStyle(.borderedProminent)
