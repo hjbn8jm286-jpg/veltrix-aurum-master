@@ -19,10 +19,19 @@ struct IceMessage: Codable {
     var mid: String? = nil
     var index: Int32? = nil
     var attempt: Int? = nil
+    var extendedRecovery: Bool? = nil
 }
 
 /// Count adjacent probe replies, including UInt8 rollover. Gaps restart the streak.
 struct RTCRecovery {
+    // Retain the legacy retry ceiling unless both peers support new generations.
+    static func canOffer(_ generation:Int, extended:Bool) -> Bool {
+        generation >= 0 && generation < (extended ? 64 : 2)
+    }
+    static func acceptsOffer(_ next:Int, after current:Int, extended:Bool) -> Bool {
+        guard next > current, next <= (extended ? 64 : 2) else {return false}
+        return extended || next == current + 1
+    }
     static func shouldRestartAfterReconnect(attempt: Int, supported: Bool, available: Bool, paused: Bool) -> Bool {
         supported && attempt < 2 && (paused || !available)
     }
@@ -84,6 +93,7 @@ struct RTCRecovery {
     private var forcedRelay = false
     private var recovery: Task<Void,Never>?
     private var peerSupportsRetry = false
+    private var openedAt = ContinuousClock.now
     private var lastProgress = ContinuousClock.now
     private var pendingCandidates = [IceMessage]()
     private var published = false
@@ -107,6 +117,8 @@ struct RTCRecovery {
     private var lastReply = ContinuousClock.now
     private var pending = [UInt8:ContinuousClock.Instant]()
     private var sequence:UInt8 = 0
+    private var extended = false
+    var signalingReady: (() -> Bool)?
     private var retryDeadline: ContinuousClock.Instant?
     private var watchdog: Task<Void,Never>?
     private(set) var sent = 0, received = 0, dropped = 0
@@ -125,7 +137,9 @@ struct RTCRecovery {
             recovery = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for:.seconds(1)) } catch {return}
-                    guard let self, let grant = self.grant, self.attempt < 2 else {return}
+                    guard let self, let grant = self.grant else {return}
+                    guard self.signalingReady?() != false,
+                          RTCRecovery.canOffer(self.attempt,extended:self.extended) else {continue}
                     if self.available && !self.paused {
                         self.lastProgress = .now
                         if self.peerSupportsRetry && self.health.slowTCPRetry(
@@ -135,7 +149,8 @@ struct RTCRecovery {
                         continue
                     }
                     _ = self.health.slowTCPRetry(attempt:self.attempt,forced:self.forcedRelay,rtt:nil)
-                    guard self.lastProgress.duration(to:.now) > .seconds(13 + self.attempt * 5),
+                    let delay = self.extended ? (self.descriptionSet ? 5 : 12) : (13 + self.attempt * 5)
+                    guard self.lastProgress.duration(to:.now) > .seconds(delay),
                           self.peerSupportsRetry || !self.descriptionSet else {continue}
                     self.retry(grant)
                 }
@@ -144,8 +159,8 @@ struct RTCRecovery {
     }
 
     func recoverAfterReconnect() {
-        guard let grant, RTCRecovery.shouldRestartAfterReconnect(attempt:attempt,
-            supported:peerSupportsRetry, available:available, paused:paused) else { return }
+        guard let grant, peerSupportsRetry, paused || !available,
+              RTCRecovery.canOffer(attempt,extended:extended) else { return }
         if offerer { retry(grant) }
         else { signal?(.init(kind:"degraded",value:"",attempt:attempt)) }
     }
@@ -157,7 +172,8 @@ struct RTCRecovery {
     }
 
     private func open(_ grant:IceGrant) {
-        lastProgress = .now
+        openedAt = .now
+        lastProgress = openedAt
         let relayOnly = RTCRecovery.relayOnly(attempt:attempt,forced:forcedRelay)
         selected = relayOnly ? "WebRTC · TURN" : "WebRTC"
         offerer = grant.offer
@@ -194,7 +210,7 @@ struct RTCRecovery {
     private func publish(_ description:LKRTCSessionDescription,_ pc:LKRTCPeerConnection) async throws {
         try await pc.setLocalDescription(description)
         guard pc === peer else {return}
-        signal?(.init(kind:offerer ? "offer":"answer",value:description.sdp,attempt:attempt))
+        signal?(.init(kind:offerer ? "offer":"answer",value:description.sdp,attempt:attempt,extendedRecovery:true))
         published = true
         for msg in pendingCandidates { signal?(msg) }
         pendingCandidates.removeAll()
@@ -202,15 +218,20 @@ struct RTCRecovery {
     func handle(_ message:IceMessage) async {
         guard let grant, message.value.utf8.count < 32768 else {return}
         let generation = message.attempt ?? 0
-        if !offerer, generation == attempt + 1, generation <= 2, message.kind == "offer" {
-            retry(grant)
+        if !offerer, message.kind == "offer",
+           RTCRecovery.acceptsOffer(generation,after:attempt,extended:extended) {
+            shutdownTransport()
+            attempt = generation
+            open(grant)
         }
-        guard generation == attempt, let pc=peer else {return}
+        guard generation == attempt else {return}
         if message.attempt != nil {peerSupportsRetry = true}
         if message.kind == "degraded" {
-            if offerer && attempt < 2 && peerSupportsRetry { retry(grant) }
+            if offerer && RTCRecovery.canOffer(attempt,extended:extended) && peerSupportsRetry
+                && openedAt.duration(to:.now) > .seconds(1) { retry(grant) }
             return
         }
+        guard let pc = peer else {return}
         if message.kind == "candidate",let index=message.index {
             let ice=LKRTCIceCandidate(sdp:message.value,sdpMLineIndex:index,sdpMid:message.mid)
             if descriptionSet {try? await pc.add(ice)}
@@ -221,6 +242,7 @@ struct RTCRecovery {
         do {
             try await pc.setRemoteDescription(LKRTCSessionDescription(type:offerer ? .answer:.offer,sdp:message.value))
             guard pc === peer else {return}
+            extended = message.extendedRecovery == true
             descriptionSet = true
             for ice in waiting {try? await pc.add(ice)}
             waiting.removeAll()
@@ -257,7 +279,7 @@ struct RTCRecovery {
                     if !self.paused && self.lastReply.duration(to:.now) > timeout {
                         self.paused = true
                         self.route?("WSS")
-                        if self.health.stall() && self.attempt == 0 && self.peerSupportsRetry {
+                        if self.health.stall() && self.attempt == 0 && self.peerSupportsRetry && self.signalingReady?() != false {
                             // Keep the existing ICE pair probing during a short outage.
                             self.retryDeadline = .now + .seconds(2)
                         }

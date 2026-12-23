@@ -82,7 +82,9 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
         guard real else { return }
         let source = TrialCamera(bridge)
         camera = source
+        Self.mark("camera authorization")
         try await source.prepare()
+        Self.mark("camera running")
     }
     func finishCapture() { camera?.stop(); camera = nil }
 
@@ -159,7 +161,7 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
             let samples=Data(repeating:0,count:640)
             var next=ContinuousClock.now
             while bridge.active {
-                do { _ = try await route.send(samples,kind:.audioPCM16) } catch { return }
+                do { _ = try await route.send(samples,kind:.audioPCM16) } catch { if !bridge.active { return } }
                 next = max(next.advanced(by:.milliseconds(20)),ContinuousClock.now)
                 try? await Task.sleep(until:next,clock:.continuous)
             }
@@ -210,10 +212,15 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
         let start = ContinuousClock.now
         all = 0; decoded = 0; mid = 0; low = 0; worst = .zero; last = start
         let baseRTC = route.rtcVideo, baseWSS = route.wssVideo, baseUDP = route.udpVideo
+        var timeline = [[String:Any]]()
         for _ in 0..<(real ? 660 : 225) {
             let path = monitor.currentPath
             let access = path.usesInterfaceType(.cellular) ? "cellular" : (path.usesInterfaceType(.wifi) ? "wifi" : "other")
             worst = max(worst,(last ?? start).duration(to:.now))
+            let time = start.duration(to:.now).components
+            timeline.append(["t":Double(time.seconds)+Double(time.attoseconds)/1e18,
+                "frames":all,"full":decoded,"path":route.mediaPath,"online":route.online,
+                "ms":Double(worst.components.seconds)*1000+Double(worst.components.attoseconds)/1e15])
             Self.mark("\(access) \(route.mediaPath) rx=\(route.rtc?.received ?? 0) tx=\(route.rtc?.sent ?? 0) frames=\(all) fhd=\(decoded) mid=\(mid) low=\(low) gap=\(worst) time=\(start.duration(to:.now)) rtc=\(route.rtcVideo-baseRTC) wss=\(route.wssVideo-baseWSS) udp=\(route.udpVideo-baseUDP) backup=\(route.backupCount) "+bridge.qualityLine)
             try await Task.sleep(for:.seconds(1))
             if !bridge.active { break }
@@ -221,7 +228,7 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
         #if os(iOS)
         let output = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("rtc-result.json")
         let elapsed = start.duration(to:.now).components
-        let stats: [String:Any] = ["source":Self.captureSize,"firstFrameMS":firstFrameMS,"firstFullMS":firstFullMS,"total":all,"full":decoded,"mid":mid,"low":low,
+        let stats: [String:Any] = ["timeline":timeline,"source":Self.captureSize,"firstFrameMS":firstFrameMS,"firstFullMS":firstFullMS,"total":all,"full":decoded,"mid":mid,"low":low,
             "seconds":Double(elapsed.seconds)+Double(elapsed.attoseconds)/1e18,
             "gap":Double(worst.components.seconds)+Double(worst.components.attoseconds)/1e18]
         try JSONSerialization.data(withJSONObject:stats).write(to:output,options:.atomic)
@@ -256,7 +263,7 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
             for i in 1...(caller.verifyResume ? 120 : (caller.real ? 600 : 180)) {
                 try await Task.sleep(until:start + .seconds(i),clock:.continuous)
                 guard caller.bridge.active else {
-                    print("trial ended early",i,"received",caller.all)
+                    print("trial ended early",i,"received",caller.all,"gap",caller.worst,"source",RelayTrial.captureSize,"firstFrameMS",caller.firstFrameMS,"firstFullMS",caller.firstFullMS)
                     await caller.route.disconnect()
                     return
                 }
@@ -273,8 +280,8 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
                     restored = original != nil && original == caller.route.current
                     print("resumed same call",restored,"at",i)
                 }
-                if i % 10 == 0 {
-                    print("elapsed",i,"frames",caller.all,"1080",caller.decoded,"720",caller.mid,"480",caller.low,"gap",caller.worst,"rtc",caller.route.rtcVideo,"udp",caller.route.udpVideo,"wss",caller.route.wssVideo,caller.bridge.qualityLine)
+                if i % 2 == 0 {
+                    print("elapsed",i,"frames",caller.all,"1080",caller.decoded,"720",caller.mid,"480",caller.low,"gap",caller.worst,"rtc",caller.route.rtcVideo,"udp",caller.route.udpVideo,"wss",caller.route.wssVideo,caller.bridge.qualityLine,"path",caller.route.mediaPath,"online",caller.route.online)
                     fflush(stdout)
                 }
             }

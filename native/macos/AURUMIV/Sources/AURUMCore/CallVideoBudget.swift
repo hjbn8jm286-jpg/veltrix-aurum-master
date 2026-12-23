@@ -146,9 +146,15 @@ public final class CallVideoBudget: @unchecked Sendable {
             let rate = min(fps,[30,24,15][link])
             if previousRate != rate { previousRate = rate; carry = 0 }
             let period = 1.0 / Double(rate)
-            guard elapsed + carry >= 0.94 * period else {return nil}
-            // Preserve fractional time when a 30 Hz camera feeds the 24 fps tier.
-            carry = elapsed <= period * 2 && rate == 24 ? max(0,elapsed + carry - period) : 0
+            // A short capture interval followed by a longer one should not drop
+            // every second frame. Bound the timing debt to avoid bursts.
+            if rate == 30 {
+                guard elapsed + carry >= 0.80 * period else { return nil }
+                carry = elapsed < 1.25 * period ? min(0.15 * period,elapsed + carry - period) : 0
+            } else {
+                guard elapsed + carry >= 0.94 * period else {return nil}
+                carry = elapsed <= period * 2 && rate == 24 ? max(0,elapsed + carry - period) : 0
+            }
             // Coalesce rapid route changes without losing a request made mid-encode.
             let now = ContinuousClock.now
             let refresh = refreshPending && (lastRefresh.map { $0.duration(to:now) >= .milliseconds(240) } ?? true)

@@ -1,9 +1,13 @@
-# AURUM IV · CONFLUENTIA 0.10.1 (101)
+# AURUM IV · CONFLUENTIA 0.10.2 (102)
 
 Internal candidate for macOS and iPadOS. Production clearance remains false.
 The application release, the Rust ABI (0.8.0-confluentia), the CIVITAS core lineage
 (0.9.0) and the JUNXIS image version are independent. The Git tag names a historical
 commit. The current workspace includes additional changes.
+
+## 0.10.2 · Call continuity
+
+Stale signaling and UDP paths can reconnect during an active call. See docs/pairing-0110.md for the separate pairing proposal.
 
 ## 0.10.1 · Call recovery
 
@@ -92,7 +96,7 @@ In a VITA chat, select 待发 to see queued messages and letters, attachments, a
 
 Configure the relay through the connection status button. Reopen the same vault and keep the app in the foreground for automatic retry after a network interruption. The local relay regression restarts with 34 messages and one attachment queued, removes the original file before retry and checks each received ID and the downloaded bytes.
 
-## 0.10.1 build and regression checks
+## 0.10.2 build and regression checks
 
 Apple Silicon Mac, Apple Command Line Tools or Xcode, Swift 6.3, Rust with Cargo and Python 3.13. Run from the project root.
 
@@ -106,9 +110,9 @@ bash scripts/check_macos.sh
 
 This builds both helpers from the local sources, generates the three ARM64 FFI slices and builds and starts the app with isolated data. It checks the Rust, Python and Mac test suites plus three local relay scenarios. The initial run needs network access for missing dependencies. Without Xcode, mac_tests.py uses a pinned Swift corelibs XCTest checkout. Set AURUM_XCTEST_SOURCE to an existing checkout at that revision to reuse it. The iPad peer case requires Xcode and an iPad simulator and runs separately via scripts/test_apple_delivery.py after a simulator-ready build is prepared.
 
-The reliability test uses an isolated temporary vault and terminates only its own test process and Release app instances. It exercises an interrupted 100 MiB transfer, 50 network cycles, 1,000 consecutive sends, offline migration and byte comparison. Run it separately with `python3 scripts/test_reliability.py "dist/candidates/0.10.1-101/AURUM IV.app"`.
+The reliability test uses an isolated temporary vault and terminates only its own test process and Release app instances. It exercises an interrupted 100 MiB transfer, 50 network cycles, 1,000 consecutive sends, offline migration and byte comparison. Run it separately with `python3 scripts/test_reliability.py "dist/candidates/0.10.2-102/AURUM IV.app"`.
 
-For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `dist/candidates/0.10.1-101/AURUM IV.app`. Both shell commands accept a fresh .app path as their first argument for repeated builds. Existing bundles are preserved. Set AURUM_CARGO_OFFLINE=1 for cached Rust dependencies. This private build is for testing. The OPERA helper uses test-policy containers. Production clearance stays off.
+For a build only, run `bash scripts/build_macos_app.sh`. Its default output is `dist/candidates/0.10.2-102/AURUM IV.app`. Both shell commands accept a fresh .app path as their first argument for repeated builds. Existing bundles are preserved. Set AURUM_CARGO_OFFLINE=1 for cached Rust dependencies. This private build is for testing. The OPERA helper uses test-policy containers. Production clearance stays off.
 
 ### Mac runtime selection
 
@@ -245,11 +249,11 @@ identity appear in the notification. On iPad the system schedules refresh opport
 and protected data must be available. Chat has no remote push service, so
 chat alerts are not guaranteed while locked or closed.
 
-For calls, the signed 0.10.1 `com.veltrix.aurumiv.candidate094` app has the
+For calls, the signed 0.10.2 `com.veltrix.aurumiv.candidate094` app has the
 development APNs entitlement and the public call relay is configured for
 sandbox VoIP pushes. Lock-screen answering was confirmed on 0.9.4 only.
 See the [VoIP checklist](docs/VOIP-LOCKSCREEN-CHECKLIST.md) for the pending
-0.10.1 device test and production requirements.
+0.10.2 device test and production requirements.
 
 Existing keychain items are never deleted during vault initialization. If an existing
 vault cannot retrieve its key, opening it stops. Do not reset the vault in response.

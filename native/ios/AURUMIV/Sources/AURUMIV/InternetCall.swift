@@ -74,6 +74,36 @@ enum CallResumeWindow {
     public var onConnected: (()->Void)?
     private var channel: URLSessionWebSocketTask?
     private var resumable: String?
+    private var signalProbe: Task<Void,Never>?
+    private var probeSent: ContinuousClock.Instant?
+
+    private func watchSignaling() {
+        signalProbe?.cancel()
+        probeSent = nil
+        signalProbe = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.seconds(1)) } catch { return }
+                guard let self, self.online, let id = self.current, self.resumable == id,
+                      let socket = self.channel else { return }
+                if let sent = self.probeSent {
+                    if sent.duration(to:.now) >= .seconds(4) {
+                        socket.cancel(with:.goingAway,reason:nil)
+                        return
+                    }
+                    continue
+                }
+                let sent = ContinuousClock.now
+                self.probeSent = sent
+                socket.sendPing { [weak self,weak socket] error in
+                    Task { @MainActor in
+                        guard let self,let socket,self.channel === socket,self.probeSent == sent else {return}
+                        self.probeSent = nil
+                        if error != nil { socket.cancel(with:.goingAway,reason:nil) }
+                    }
+                }
+            }
+        }
+    }
     #if DEBUG
     var simulatedSignalOutage: Duration = .zero
     #endif
@@ -140,6 +170,7 @@ enum CallResumeWindow {
               grant.host == channel?.originalRequest?.url?.host,grant.host.utf8.count <= 253 else { return }
         let path = RTCPath()
         rtc = path
+        path.signalingReady = { [weak self] in self?.online == true }
         path.route = { [weak self,weak path] value in
             guard let self,let path,self.rtc === path else {return}
             self.rtcLabel = value
@@ -245,6 +276,8 @@ enum CallResumeWindow {
                             self.online = true
                             self.line = "已恢复 · 加密通话"
                             self.media?.videoBudget.requestRefresh()
+                            self.watchSignaling()
+                            for node in self.regions where !node.usable { node.rebind() }
                             self.rtc?.recoverAfterReconnect()
                             continue
                         }
@@ -270,6 +303,8 @@ enum CallResumeWindow {
                             await self.disconnect()
                         }
                     }
+                    self.signalProbe?.cancel()
+                    self.probeSent = nil
                     self.online = false
                     self.line = "网络中断，正在恢复通话…"
                     active.cancel()
@@ -350,6 +385,7 @@ enum CallResumeWindow {
     }
     private func clear() {
         stopRTC()
+        signalProbe?.cancel(); signalProbe = nil; probeSent = nil
         resumable = nil
         cipher = nil; current = nil; candidate = nil; authorized = false
         incoming = nil; waiting = false
@@ -389,7 +425,7 @@ enum CallResumeWindow {
                 ephemeralPublicB64:c.mine.publicKey.rawRepresentation.base64EncodedString(),directionalKeys:true)
             try await write(0,id,AurumCallSignalChannel.seal(offer:offer,key:signalKey))
         case "resumable":
-            if current == id { resumable = id }
+            if current == id { resumable = id; watchSignaling() }
         case "commit":
             guard let c = candidate, c.id == id, c.confirmed, let key = c.cipher,
                   let media else { throw URLError(.cannotParseResponse) }

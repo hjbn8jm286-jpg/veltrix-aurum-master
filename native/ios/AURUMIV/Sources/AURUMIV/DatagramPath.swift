@@ -83,7 +83,11 @@ struct RegionScore {
 }
 
 @MainActor final class DatagramPath {
-    private let connection:NWConnection
+    private var connection:NWConnection
+    private let host: NWEndpoint.Host
+    private var reconnect: Task<Void,Never>?
+    private var retryCount = 0
+    private var proven = false
     private let route:Data
     private let key:SymmetricKey
     private var timer:Task<Void,Never>?
@@ -107,18 +111,31 @@ struct RegionScore {
         guard let bytes = Data(base64Encoded:ticket),bytes.count == 40 else {return nil}
         key = SymmetricKey(data:bytes.suffix(32))
         route = Data(bytes.prefix(8))
-        connection = NWConnection(host:NWEndpoint.Host(host),port:49191,using:.udp)
+        self.host = NWEndpoint.Host(host)
+        connection = NWConnection(host:self.host,port:49191,using:.udp)
     }
 
     func start() {
         guard !running else {return}
         running = true
+        lastReply = .now
+        connection.viabilityUpdateHandler = { [weak self, weak connection] viable in
+            guard !viable else { return }
+            Task { @MainActor in
+                guard let self, self.running, self.connection === connection, self.proven else {return}
+                self.rebind()
+            }
+        }
         connection.start(queue:.main)
         read()
         timer = Task { [weak self] in
             while !Task.isCancelled {
                 do {try await Task.sleep(for:.milliseconds(150))} catch {return}
                 guard let self, self.running else {return}
+                if self.lastReply.duration(to:.now) > (self.proven ? .seconds(3) : .seconds(10)) {
+                    self.rebind()
+                    return
+                }
                 if self.lastReply.duration(to:.now) > .milliseconds(930) {
                     self.good = 0
                     if self.usable { self.usable = false; self.changed?() }
@@ -135,7 +152,28 @@ struct RegionScore {
         }
     }
 
+    // Keep the session counters and replay window across local socket replacement.
+    func rebind() {
+        guard running else { return }
+        stop()
+        pending = 0
+        probes.removeAll()
+        fragments = RelayFragments()
+        score = RegionScore()
+        smoothedRTT = nil
+        good = 0
+        connection = NWConnection(host:host,port:49191,using:.udp)
+        retryCount = min(5,retryCount + 1)
+        let delay = 150 << (retryCount - 1)
+        reconnect = Task { [weak self] in
+            do { try await Task.sleep(for:.milliseconds(delay)) } catch { return }
+            self?.start()
+        }
+    }
+
     func stop() {
+        reconnect?.cancel()
+        reconnect = nil
         running = false
         timer?.cancel()
         timer = nil
@@ -144,10 +182,10 @@ struct RegionScore {
     }
 
     private func read() {
-        connection.receiveMessage { [weak self] bytes,_,_,error in
+        connection.receiveMessage { [weak self, weak connection] bytes,_,_,error in
             Task { @MainActor in
-                guard let self, self.running else {return}
-                guard error == nil else {self.stop();return}
+                guard let self, self.running, self.connection === connection else {return}
+                guard error == nil else {self.rebind();return}
                 if let bytes {self.handle(bytes)}
                 self.read()
             }
@@ -174,6 +212,8 @@ struct RegionScore {
                 score.sample(rtt)
                 smoothedRTT = (smoothedRTT ?? rtt) * 0.8 + rtt * 0.2
                 lastReply = .now
+                proven = true
+                retryCount = 0
                 good += 1
                 if good >= 4 && !usable {usable = true; changed?()}
                 else if good % 5 == 0 {changed?()}
@@ -196,11 +236,11 @@ struct RegionScore {
         let body = route + withUnsafeBytes(of:nonce.bigEndian) {Data($0)} + payload
         let mac = HMAC<SHA256>.authenticationCode(for:Data([85])+body,using:key)
         pending += 1
-        connection.send(content:body+Data(mac),completion:.contentProcessed { [weak self] error in
+        connection.send(content:body+Data(mac),completion:.contentProcessed { [weak self, weak connection] error in
             Task { @MainActor in
-                guard let self else {return}
+                guard let self, self.connection === connection else {return}
                 self.pending -= 1
-                if error != nil && self.running { self.stop() }
+                if error != nil && self.running { self.rebind() }
             }
         })
     }
