@@ -32,7 +32,7 @@ struct LettersView: View {
                 HStack {
                     Image(systemName: "envelope.badge.shield.half.filled")
                         .foregroundStyle(AurumColors.accent(for: scheme))
-                    Text("Powered by V-Mail Private")
+                    Text(aurumText(store.language, "私人书信", "Private letters"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(AurumColors.accent(for: scheme))
                     Spacer()
@@ -99,9 +99,6 @@ struct LettersView: View {
                                     .font(.system(.title, design: .serif).weight(.semibold))
                                 HStack(spacing: 8) {
                                     Text(letter.senderName ?? (letter.direction == "out" ? "我" : store.peerDisplayName))
-                                    Text("·")
-                                    Text("Powered by V-Mail Private")
-                                        .foregroundStyle(AurumColors.accent(for: scheme))
                                 }
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -173,8 +170,8 @@ struct LettersView: View {
                 .background(AurumColors.canvas(for: scheme))
             }
         }
-        .navigationTitle("Letters · 书信")
-        .navigationSubtitle(store.aurumDomain?.myVmailAddress ?? "V-Mail Private 独立私人邮件域")
+        .navigationTitle(aurumText(store.language, "书信", "Letters"))
+        .navigationSubtitle(store.aurumDomain?.myVmailAddress ?? aurumText(store.language, "只寄给当前唯一连接的人", "Only to your one connected person"))
         .searchable(text: $searchText, placement: .toolbar, prompt: "搜索私人书信")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -332,7 +329,7 @@ private struct ComposeLetterSheet: View {
 
                 Spacer()
 
-                Button("通过 V-Mail Private 寄出") {
+                Button(aurumText(store.language, "寄出", "Send")) {
                     let iso = scheduleFuture ? ISO8601DateFormatter().string(from: deliverDate) : nil
                     Task {
                         await store.sendLetter(

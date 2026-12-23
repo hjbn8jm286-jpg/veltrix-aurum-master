@@ -113,15 +113,6 @@ struct RootView: View {
                 }
                 .buttonStyle(.borderless)
                 .help("切换空间")
-                Button {
-                    let next: AurumAppearanceMode = (store.appearanceMode == .dark) ? .light : .dark
-                    store.appearanceMode = next
-                    Task { await store.updatePrefs(mode: next.rawValue) }
-                } label: {
-                    Image(systemName: store.appearanceMode == .dark ? "sun.max" : "moon")
-                }
-                .buttonStyle(.borderless)
-                .help("切换深浅色模式")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)

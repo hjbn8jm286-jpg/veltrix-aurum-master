@@ -85,7 +85,7 @@ struct CallWindowView: View {
                     }
                 } else {
                     ForEach(ids, id: \.self) { did in
-                        Button("接力到 \(did)") {
+                        Button("转到 \(handoffDeviceName(did))") {
                             _ = store.continuumHandoff(toDeviceId: did)
                         }
                     }
@@ -94,11 +94,19 @@ struct CallWindowView: View {
                     AurumCallMediaBridge.shared.announceContinuumRoster()
                 }
             } label: {
-                Label("CONTINUUM 接力", systemImage: "arrow.triangle.branch")
+                Label("转到另一台设备", systemImage: "arrow.triangle.branch")
             }
             .help("仅限已授权且版本兼容的设备。等待确认时保留本机通话。")
         }
 
+    }
+
+    private func handoffDeviceName(_ deviceId: String) -> String {
+        if let label = store.devices.first(where: { $0.deviceId == deviceId })?.deviceLabel?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+            return label
+        }
+        return aurumText(store.language, "另一台设备", "Another device")
     }
 
     private func perform(_ action: CallAction) {

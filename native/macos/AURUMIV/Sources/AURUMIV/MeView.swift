@@ -21,8 +21,8 @@ struct MeView: View {
             Section("私人空间") {
                 LabeledContent("显示名称", value: store.identity?.displayName ?? "—")
                 if store.zeroPythonMode { DeliveryBar(relay:store.nativeRelay,english:store.language == .en,settingsOnly:true) }
-                Button("切换空间") { store.returnToModeChooser() }
             }
+            MerchantPlanView(english: store.language == .en)
             Section("两个人的连接") {
                 if store.zeroPythonMode { ConnectionShortcut(relay:store.nativeRelay,english:store.language == .en) }
                 if store.isBound, let b = store.bindingStatus.binding {
@@ -99,7 +99,7 @@ struct MeView: View {
                 }
             }
 
-            Section(aurumText(store.language, "免打扰、隐私、安全锁与显示", "Quiet, privacy, lock, and display")) {
+            Section(aurumText(store.language, "设置", "Settings")) {
                 Picker(aurumText(store.language, "界面语言", "Language"), selection: Binding(
                     get: { store.language },
                     set: { store.setLanguage($0) }
@@ -229,7 +229,7 @@ struct MeView: View {
 }
 
 /// Scheduled quiet window. Messages still arrive; status banners stay hidden inside the window.
-private struct QuietHoursControls: View {
+struct QuietHoursControls: View {
     @EnvironmentObject private var store: AurumAppStore
     @State private var start: String = "22:00"
     @State private var end: String = "08:00"

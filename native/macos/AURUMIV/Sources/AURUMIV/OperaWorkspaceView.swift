@@ -28,10 +28,7 @@ struct OperaWorkspaceView: View {
                     set: { if let v = $0 { store.selectedOperaTab = v } }
                 )) { tab in
                     Label {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(tab.enTitle).font(.body.weight(.medium))
-                            Text(tab.zhTitle).font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text(aurumText(store.language, tab.zhTitle, tab.enTitle)).font(.body.weight(.medium))
                     } icon: {
                         Image(systemName: tab.systemImage)
                     }
@@ -289,8 +286,9 @@ private struct OperaMePane: View {
     var body: some View {
         Form {
             Section("工作空间") {
-                Text("内部测试版。工作资料与私人资料分开保存。")
+                Text(aurumText(store.language, "工作资料与私人资料分开保存。", "Work data is stored separately from private data."))
             }
+            #if DEBUG
             Section {
                 DisclosureGroup("高级诊断与工具") {
                 HStack {
@@ -363,9 +361,50 @@ private struct OperaMePane: View {
                         .textSelection(.enabled)
                 }
             }
-            Section("模式") {
-                Button("切换空间") {
-                    store.returnToModeChooser()
+            #endif
+            MerchantPlanView(english: store.language == .en)
+            Section(aurumText(store.language, "设置", "Settings")) {
+                Picker(aurumText(store.language, "界面语言", "Language"), selection: Binding(
+                    get: { store.language },
+                    set: { store.setLanguage($0) }
+                )) {
+                    ForEach(AurumLanguage.allCases) { language in
+                        Text(language.label).tag(language)
+                    }
+                }
+                Picker(aurumText(store.language, "外观主题", "Appearance"), selection: Binding(
+                    get: { store.appearanceMode },
+                    set: { mode in
+                        store.appearanceMode = mode
+                        Task { await store.updatePrefs(mode: mode.rawValue) }
+                    }
+                )) {
+                    ForEach(AurumAppearanceMode.allCases) { m in
+                        Text(m.label).tag(m)
+                    }
+                }
+                Toggle(aurumText(store.language, "高对比度无障碍模式", "High contrast"), isOn: Binding(
+                    get: { store.highContrast },
+                    set: { v in
+                        store.highContrast = v
+                        Task { await store.updatePrefs(highContrast: v) }
+                    }
+                ))
+                Toggle("静谧免打扰模式", isOn: Binding(
+                    get: { store.quietPrefs.quietMode },
+                    set: { v in Task { await store.updatePrefs(quietMode: v) } }
+                ))
+                QuietHoursControls()
+                Toggle("启用触控 ID / 系统密码应用锁（启动、失焦或系统空闲 5 分钟后锁定）", isOn: Binding(
+                    get: { store.biometricLockEnabled },
+                    set: { store.setBiometricLockEnabled($0) }
+                ))
+                HStack {
+                    Text("立即锁定")
+                    Spacer()
+                    Button("锁定应用 (⌘L)") {
+                        store.lockApp()
+                    }
                 }
                 Toggle("记住上次模式", isOn: Binding(
                     get: { store.rememberProductMode },
@@ -406,7 +445,6 @@ private struct Desk: View {
     @State private var deleting: DeskItem?
     @State private var failed = false
     @State private var showDone = true
-    @State private var tools = false
 
     private var label: String {
         switch tab {
@@ -467,12 +505,6 @@ private struct Desk: View {
                     }
                 }
             }
-            Divider()
-            HStack {
-                Text("本机资料").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("协作工具（模拟）") { tools = true }.font(.caption)
-            }
         }.padding(22)
         .sheet(item:$editing) { item in
             DeskEditor(tab:tab,label:label,item:item) { value in
@@ -480,20 +512,6 @@ private struct Desk: View {
                 query = ""
                 if value.status == "confirmed" { showDone = true }
             }
-        }
-        .sheet(isPresented:$tools) {
-            VStack {
-                HStack { Text("协作模拟 · 不会发送给他人"); Spacer(); Button("关闭") { tools=false } }.padding()
-                switch tab {
-                case .work: OperaWorkPane()
-                case .tasks: OperaTasksPane()
-                case .docs: OperaDocsPane()
-                default: OperaMeetPane()
-                }
-            }
-            #if os(macOS)
-            .frame(minWidth:820,minHeight:580)
-            #endif
         }
         .confirmationDialog("删除这条本机记录？",isPresented:Binding(get:{deleting != nil},set:{if !$0 {deleting=nil}}),titleVisibility:.visible,presenting:deleting) { item in
             Button("删除",role:.destructive) { do { try save(item,remove:true) } catch { failed=true } }

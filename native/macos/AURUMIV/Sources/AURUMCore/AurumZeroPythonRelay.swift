@@ -1177,8 +1177,12 @@ public struct DeliveryBar: View {
     }
     public var body: some View {
         HStack {
-            Button { address = relay.baseURL; settings = true } label: {
-                Label(settingsOnly ? (english ? "Devices and message service" : "设备与消息连接") : relay.status, systemImage:"lock.shield")
+            if settingsOnly {
+                Button { address = relay.baseURL; settings = true } label: {
+                    Label(english ? "Devices and message service" : "设备与消息连接", systemImage:"lock.shield")
+                }
+            } else {
+                Label(relay.status, systemImage:"lock.shield")
             }
             Spacer()
             if !settingsOnly {
@@ -1225,7 +1229,7 @@ public struct DeliveryBar: View {
                         }
                     }.alert("未能取消，请刷新投递状态",isPresented:$cancelFailed) { Button("好") {} }
                     if relay.baseURL.isEmpty {
-                        Text("返回聊天页，点左侧的连接状态即可设置消息服务。").font(.callout)
+                        Text("请在「我的 → 设备与消息连接」中设置消息服务。").font(.callout)
                     } else {
                         Button("立即重试") { relay.retry() }
                             .buttonStyle(.borderedProminent).disabled(!relay.canRetry)

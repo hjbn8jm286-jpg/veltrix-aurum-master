@@ -19,7 +19,6 @@ struct ChatView: View {
     @State private var searchText: String = ""
     @State private var isDropTargeted: Bool = false
     @State private var showCollabSheet: Bool = false
-    @State private var showPaymentSheet: Bool = false
     @State private var previewMediaURL: URL?
 
     private var filteredMessages: [AurumMessage] {
@@ -66,28 +65,31 @@ struct ChatView: View {
             }
             if store.isBound {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button { openWindow(id:"relay-settings") } label: {
-                        Label("互联网通话",systemImage:"globe")
-                    }
-                    Button {
-                        Task {
-                            await store.startPrivateCall(video: false)
-                            openWindow(id: "call-window")
+                    Menu {
+                        Button {
+                            Task {
+                                await store.startPrivateCall(video: false)
+                                openWindow(id: "call-window")
+                            }
+                        } label: {
+                            Label("语音通话", systemImage: "phone")
+                        }
+                        Button {
+                            Task {
+                                await store.startPrivateCall(video: true)
+                                openWindow(id: "call-window")
+                            }
+                        } label: {
+                            Label("视频通话", systemImage: "video")
+                        }
+                        Divider()
+                        Button { openWindow(id:"relay-settings") } label: {
+                            Label("互联网通话", systemImage: "globe")
                         }
                     } label: {
-                        Label("语音通话", systemImage: "phone")
+                        Label("通话", systemImage: "phone")
                     }
-                    .help("发起 1:1 私人语音通话")
-
-                    Button {
-                        Task {
-                            await store.startPrivateCall(video: true)
-                            openWindow(id: "call-window")
-                        }
-                    } label: {
-                        Label("视频通话", systemImage: "video")
-                    }
-                    .help("发起私人视频通话")
+                    .help("语音、视频或互联网通话")
 
                     Button {
                         showCollabSheet = true
@@ -95,19 +97,6 @@ struct ChatView: View {
                         Label("双人协作", systemImage: "checklist")
                     }
                     .help("共同笔记 · 共同日历 · 共同待办")
-
-                    Button {
-                        showPaymentSheet = true
-                    } label: {
-                        Label("红包 / 账本（模拟）", systemImage: "gift")
-                    }
-                    .help("仅供模拟，不涉及真实资金")
-
-                    Button {
-                        Task { await store.syncNow() }
-                    } label: {
-                        Label("同步", systemImage: "arrow.clockwise")
-                    }
                 }
             }
         }
@@ -118,9 +107,6 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showCollabSheet) {
             CollabWorkspaceSheet().environmentObject(store)
-        }
-        .sheet(isPresented: $showPaymentSheet) {
-            SimulatedPaymentSheet().environmentObject(store)
         }
         .sheet(item: Binding(
             get: { previewMediaURL.map { IdentifiableURL(url: $0) } },
@@ -612,54 +598,5 @@ private struct CollabWorkspaceSheet: View {
             }
         }
         .frame(width: 680, height: 460)
-    }
-}
-
-// MARK: - Stage-1 Simulated Payment Sheet (Hard-blocked from real money)
-
-private struct SimulatedPaymentSheet: View {
-    @EnvironmentObject private var store: AurumAppStore
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var amountText = "52.00"
-    @State private var blessing = "冬日安好"
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label(aurumText(store.language, "私人红包与共同账本（模拟测试）", "Private gift and shared ledger (simulation)"), systemImage: "gift")
-                    .font(.title3.weight(.semibold))
-                Spacer()
-                Button("关闭") { dismiss() }
-            }
-
-            Text(store.paymentBannerText)
-                .font(.caption)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-
-            Form {
-                TextField("模拟金额（CNY，非真实扣款）", text: $amountText)
-                TextField("私人祝福语", text: $blessing)
-            }
-            .formStyle(.grouped)
-
-            HStack {
-                Text("模拟账本条目数：\(store.paymentEntryCount)").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(aurumText(store.language, "持牌收银台", "Licensed checkout")) {
-                    let v = Double(amountText) ?? 1.0
-                    Task { await store.createLicensedCheckout(amountYuan: v) }
-                }
-                Button("发送测试模拟红包（无真实资金流动）") {
-                    let v = Double(amountText) ?? 1.0
-                    Task { await store.createSimulatedRedPacket(amountYuan: v, blessing: blessing) }
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(20)
-        .frame(width: 520, height: 340)
     }
 }

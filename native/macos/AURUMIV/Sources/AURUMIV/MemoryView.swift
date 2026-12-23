@@ -68,7 +68,7 @@ struct MemoryView: View {
                             .foregroundStyle(.secondary)
                         Text("还没有回忆内容")
                             .font(.headline)
-                        Text("纯文字是一级发布能力，不需要配图、不需要打卡、没有推荐算法。")
+                        Text(aurumText(store.language, "写下一段文字、放一张照片，把值得记住的时刻留在这里。", "Write a few words or add a photo to keep the moments worth remembering."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -83,31 +83,11 @@ struct MemoryView: View {
             .padding(22)
         }
         .background(AurumColors.canvas(for: scheme))
-        .navigationTitle("Memory · 回忆")
-        .navigationSubtitle("仅属于当前唯一连接双方的私人发布空间与共同历史档案")
+        .navigationTitle(aurumText(store.language, "回忆", "Memory"))
+        .navigationSubtitle(aurumText(store.language, "只属于你们两个人的回忆", "Memories that belong only to the two of you"))
         .searchable(text: $searchText, placement: .toolbar, prompt: "搜索回忆标题、正文或日期")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    exportPersonalDataViaSavePanel()
-                } label: {
-                    Label("导出个人数据", systemImage: "square.and.arrow.down")
-                }
-                .help("普通个人数据导出永不受一年纪念书时间限制")
-
-                Button {
-                    showConstellationSheet = true
-                } label: {
-                    Label("双星星座", systemImage: "sparkles")
-                }
-                .disabled(!store.isBound)
-
-                Button {
-                    showBookSheet = true
-                } label: {
-                    Label("纪念书 (LIBER MEMORIAE)", systemImage: "book.closed")
-                }
-
                 Button {
                     showPublishSheet = true
                 } label: {
@@ -263,13 +243,6 @@ struct MemoryView: View {
         )
     }
 
-    private func exportPersonalDataViaSavePanel() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "aurum-iv-personal-archive.json"
-        if panel.runModal() == .OK, let url = panel.url {
-            Task { await store.exportPersonalData(to: url) }
-        }
-    }
 }
 
 private struct PublishMemorySheet: View {
