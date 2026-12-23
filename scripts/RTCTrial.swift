@@ -220,7 +220,7 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
             worst = max(worst,(last ?? start).duration(to:.now))
             let time = start.duration(to:.now).components
             if endurance && time.seconds >= 180 { route.preferDatagrams = false }
-            timeline.append(["attempt":route.rtc?.attempt ?? -1,"udp":route.udpVideo-baseUDP,"rtc":route.rtcVideo-baseRTC,"wss":route.wssVideo-baseWSS,"t":Double(time.seconds)+Double(time.attoseconds)/1e18,
+            timeline.append(["repairs":route.relayRepairs,"parity":route.relayParity,"attempt":route.rtc?.attempt ?? -1,"udp":route.udpVideo-baseUDP,"rtc":route.rtcVideo-baseRTC,"wss":route.wssVideo-baseWSS,"t":Double(time.seconds)+Double(time.attoseconds)/1e18,
                 "frames":all,"full":decoded,"path":route.mediaPath,"online":route.online,
                 "ms":Double(worst.components.seconds)*1000+Double(worst.components.attoseconds)/1e15])
             Self.mark("\(access) \(route.mediaPath) rx=\(route.rtc?.received ?? 0) tx=\(route.rtc?.sent ?? 0) frames=\(all) fhd=\(decoded) mid=\(mid) low=\(low) gap=\(worst) time=\(start.duration(to:.now)) rtc=\(route.rtcVideo-baseRTC) wss=\(route.wssVideo-baseWSS) udp=\(route.udpVideo-baseUDP) backup=\(route.backupCount) "+bridge.qualityLine)
@@ -284,7 +284,7 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
                     print("resumed same call",restored,"at",i)
                 }
                 if i % 2 == 0 {
-                    print("elapsed",i,"frames",caller.all,"1080",caller.decoded,"720",caller.mid,"480",caller.low,"gap",caller.worst,"rtc",caller.route.rtcVideo,"udp",caller.route.udpVideo,"wss",caller.route.wssVideo,caller.bridge.qualityLine,"path",caller.route.mediaPath,"online",caller.route.online,"attempt",caller.route.rtc?.attempt ?? -1)
+                    print("elapsed",i,"frames",caller.all,"1080",caller.decoded,"720",caller.mid,"480",caller.low,"gap",caller.worst,"rtc",caller.route.rtcVideo,"udp",caller.route.udpVideo,"wss",caller.route.wssVideo,caller.bridge.qualityLine,"path",caller.route.mediaPath,"online",caller.route.online,"attempt",caller.route.rtc?.attempt ?? -1,"repairs",caller.route.relayRepairs,"parity",caller.route.relayParity)
                     fflush(stdout)
                 }
             }

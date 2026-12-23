@@ -125,3 +125,62 @@ extension ContinuityTests {
                           CallResumeWindow.limit)
     }
 }
+
+extension ContinuityTests {
+    func testRelayRepairsOneMissingFragmentInAnyPosition() throws {
+        for length in [2161,3240,5213,13003,48*1080] {
+            let body = Data((0..<length).map { UInt8(truncatingIfNeeded:$0*13) })
+            let parts = RelayFragments.split(body,id:93)
+            let parity = try XCTUnwrap(RelayFragments.parity(parts))
+            XCTAssertLessThanOrEqual(parity.count+48,1200)
+            for index in parts.indices {
+                var reader = RelayFragments()
+                var sent = parts
+                let omitted = sent.remove(at:index)
+                sent.insert(parity,at:index.isMultiple(of:2) ? 0 : sent.count)
+                sent.append(omitted)
+                sent.append(parity)
+                XCTAssertEqual(sent.compactMap {reader.accept($0)}, [body])
+                XCTAssertEqual(reader.recovered,1)
+            }
+        }
+    }
+
+    func testMalformedOrInsufficientParityCannotCompleteFrame() throws {
+        let body = Data(repeating:1,count:3500)
+        let parts = RelayFragments.split(body,id:8)
+        var reader = RelayFragments()
+        let repair = try XCTUnwrap(RelayFragments.parity(parts))
+        var invalid = repair
+        invalid[7] = 255
+        XCTAssertNil(reader.accept(invalid))
+        XCTAssertNil(reader.accept(repair.dropLast()))
+        XCTAssertNil(reader.accept(parts[1]))
+        XCTAssertNil(reader.accept(parts[2]))
+        XCTAssertNil(reader.accept(repair))
+        XCTAssertNil(reader.accept(repair))
+        XCTAssertEqual(reader.recovered,0)
+        XCTAssertNil(RelayFragments.parity(Array(parts.prefix(2))))
+    }
+
+    func testLongHaulSwitchRequiresConfirmation() {
+        var hold = CallRouteHold()
+        let start = ContinuousClock.now
+        for time in [0,100,349,350] {
+            XCTAssertEqual(hold.select(udp:false,currentUDP:true,bothAvailable:true,
+                forced:false,largeAdvantage:true,now:start + .milliseconds(time)),time < 350)
+        }
+    }
+
+    @MainActor func testRefreshRequestsAreBounded() async {
+        let link = CallLink()
+        link.image()
+        let now = ContinuousClock.now
+        XCTAssertFalse(link.needsRefresh(failed:false,at:now))
+        XCTAssertTrue(link.needsRefresh(failed:false,at:now + .seconds(1)))
+        XCTAssertFalse(link.needsRefresh(failed:true,at:now + .milliseconds(1200)))
+        XCTAssertTrue(link.needsRefresh(failed:true,at:now + .seconds(3)))
+        XCTAssertTrue(link.allowRefresh(at:now))
+        XCTAssertFalse(link.allowRefresh(at:now + .milliseconds(100)))
+    }
+}

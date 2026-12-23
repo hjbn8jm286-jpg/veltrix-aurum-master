@@ -41,13 +41,13 @@ struct CallRouteHold {
     private var since = ContinuousClock.now
 
     mutating func select(udp: Bool, currentUDP: Bool, bothAvailable: Bool,
-                         forced: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+                         forced: Bool, largeAdvantage: Bool = false, now: ContinuousClock.Instant = .now) -> Bool {
         guard bothAvailable, !forced, udp != currentUDP else {
             candidate = nil
             return udp
         }
         if candidate != udp { candidate = udp; since = now }
-        guard since.duration(to:now) >= .milliseconds(1250) else { return currentUDP }
+        guard since.duration(to:now) >= .milliseconds(largeAdvantage ? 350 : 1250) else { return currentUDP }
         candidate = nil
         return udp
     }
@@ -136,6 +136,8 @@ enum CallResumeWindow {
     private(set) var backupCount = 0
     var relayOnly = false
     var preferDatagrams = false
+    var relayRepairs: Int { regions.reduce(0) { $0 + $1.repaired } }
+    var relayParity: Int { regions.reduce(0) { $0 + $1.paritySent } }
     private var regions = [DatagramPath]()
     private var udp: DatagramPath?
     private var rtcLabel = "WSS"
@@ -148,9 +150,15 @@ enum CallResumeWindow {
         let winner = RelayChoice.useDatagrams(usable:udp?.usable == true,preferred:preferDatagrams,
             current:mediaPath == "UDP-Relay",rtcActive:rtcLabel != "WSS",
             udp:udp?.score.cost,rtc:rtc?.smoothedRTT)
+        // Compare proven routes. A new direct path can be much faster than a
+        // distant relay. Still require a second observation before switching.
+        let advantage: Bool
+        if let direct = rtc?.smoothedRTT, let relay = udp?.smoothedRTT {
+            advantage = (winner ? direct - relay : relay - direct) >= 0.35
+        } else { advantage = false }
         let useUDP = hold.select(udp:winner, currentUDP:mediaPath == "UDP-Relay",
                                  bothAvailable:udp?.usable == true && rtcLabel != "WSS" && mediaPath != "WSS",
-                                 forced:preferDatagrams)
+                                 forced:preferDatagrams,largeAdvantage:advantage)
         let next = useUDP ? "UDP-Relay" : rtcLabel
         guard next != mediaPath || (next == "UDP-Relay" && best != previous) else { return }
         // Retire outstanding probes from the previous route, but keep congestion limits.
@@ -512,7 +520,7 @@ enum CallResumeWindow {
         let video = kind == .videoH264
         let canProtect = video || data.count == 640
         let congested = media?.videoBudget.fullVideoBackup == false
-        if mediaPath == "UDP-Relay", udp?.send(sealed) == true {
+        if mediaPath == "UDP-Relay", udp?.send(sealed,protectVideo:video && (!congested || sealed.count >= 8000)) == true {
             if let path = rtc, path.protectMedia, canProtect,
                backup.take(sealed.count,video:video,congested:congested),
                case .transmitted = path.send(sealed,video:video) { backupCount += 1 }
@@ -549,6 +557,7 @@ enum CallResumeWindow {
             if rtc != nil {recent.remember(body)}
             if frame.kind == .audioPCM16, frame.payload.starts(with:Self.icePrefix),
                let msg = try? JSONDecoder().decode(IceMessage.self,from:frame.payload.dropFirst(Self.icePrefix.count)) {
+                media?.countSignalingRecord(frame.counter,kid:frame.kid)
                 await rtc?.handle(msg)
                 return
             }

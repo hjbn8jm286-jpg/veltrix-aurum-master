@@ -13,7 +13,23 @@ import Foundation
     private var lastImage = ContinuousClock.now
     private var lastKid: UInt32?
     var imageExpired: Bool { lastImage.duration(to:.now) > .seconds(2) }
-    func image() { lastImage = .now }
+    private var hasVideo = false
+    private var lastRequest: ContinuousClock.Instant?
+    private var lastRefresh: ContinuousClock.Instant?
+    static let refresh = Data("AVK1".utf8)
+    func image() { lastImage = .now; hasVideo = true }
+    func needsRefresh(failed: Bool, at now:ContinuousClock.Instant = .now) -> Bool {
+        guard failed || (hasVideo && lastImage.duration(to:now) >= .milliseconds(750)),
+              lastRequest.map({ $0.duration(to:now) >= .seconds(2) }) ?? true else {return false}
+        lastRequest = now
+        hasVideo = false
+        return true
+    }
+    func allowRefresh(at now:ContinuousClock.Instant = .now) -> Bool {
+        guard lastRefresh.map({ $0.duration(to:now) >= .seconds(1) }) ?? true else {return false}
+        lastRefresh = now
+        return true
+    }
 
     func count(_ counter: UInt64, kid: UInt32) {
         defer { high = max(high ?? counter,counter); lastKid = kid }

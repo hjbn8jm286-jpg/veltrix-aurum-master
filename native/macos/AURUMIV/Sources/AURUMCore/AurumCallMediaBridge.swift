@@ -67,6 +67,9 @@ public final class AurumCallMediaBridge: ObservableObject {
                 guard !Task.isCancelled, let self, let tx, self.transport === tx, self.active else { return }
                 if self.link.imageExpired { self.remotePreviewImage = nil }
                 guard self.mediaKeyVersion == "v3" else { continue }
+                if self.internet != nil && self.link.needsRefresh(failed:false) {
+                    _ = try? await self.transmit(tx,payload:CallLink.refresh,kind:.audioPCM16)
+                }
                 let packet = self.link.ping(budget:self.videoBudget)
                 _ = try? await self.transmit(tx,payload:packet,kind:.audioPCM16)
             }
@@ -225,6 +228,10 @@ public final class AurumCallMediaBridge: ObservableObject {
                     guard let self, self.sessionID == generation, self.active, !self.peerEndpoint.isEmpty else { return }
                     self.link.count(counter,kid:kid)
                     if kind == .audioPCM16, payload.count < 32, self.mediaKeyVersion == "v3" {
+                        if self.internet != nil, payload == CallLink.refresh, self.link.allowRefresh() {
+                            self.videoBudget.requestRefresh()
+                            return
+                        }
                         let result = self.link.process(payload,budget:self.videoBudget)
                         if let line = result.line { self.qualityLine = line }
                         if let echo = result.reply, let tx = self.transport { _ = try? await self.transmit(tx,payload:echo,kind:.audioPCM16) }
@@ -245,6 +252,10 @@ public final class AurumCallMediaBridge: ObservableObject {
                         self.remotePreviewImage = image
                         self.statusLine = "SFrame 远端视频 rx=\(self.framesRecv) · \(image.width)x\(image.height) · verified=\(self.policy.sframeE2EEVerified)"
                     } else {
+                        if kind == .videoH264, self.internet != nil, self.mediaKeyVersion == "v3",
+                           let tx = self.transport, self.link.needsRefresh(failed:true) {
+                            _ = try? await self.transmit(tx,payload:CallLink.refresh,kind:.audioPCM16)
+                        }
                         self.statusLine = "SFrame 收帧 \(self.framesRecv) · kind=\(kind)"
                     }
                 }
@@ -769,6 +780,12 @@ public final class AurumCallMediaBridge: ObservableObject {
 
     /// Stop media/signal without wiping CONTINUUM identity (used during epoch rekey).
     public private(set) weak var internet: InternetCall?
+
+    // ICE messages use the same record sequence as media. Account for
+    // authenticated control records so renegotiation does not look like loss.
+    func countSignalingRecord(_ counter:UInt64,kid:UInt32) {
+        if active && internet != nil { link.count(counter,kid:kid) }
+    }
 
     func receiveInternet(_ kind:AurumSFrameCipher.MediaKind,_ payload:Data,_ kid:UInt32,_ counter:UInt64) {
         guard active, internet != nil else { return }

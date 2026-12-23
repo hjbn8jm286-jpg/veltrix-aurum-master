@@ -8,9 +8,32 @@ struct RelayFragments {
         let created: ContinuousClock.Instant
         var parts: [Data?]
         var remaining: Int
+        var repair: Data?
     }
     private var frames = [Data:Assembly]()
+    private var completed = [Data:ContinuousClock.Instant]()
+    private(set) var recovered = 0
     static let mtu = 1080
+    // Index 255 is outside the legacy fragment range. Older receivers discard
+    // this optional fragment. Only opaque, already sealed records are handled.
+    static func parity(_ pieces:[Data]) -> Data? {
+        guard (3...48).contains(pieces.count), let last = pieces.last,
+              (8...mtu+7).contains(last.count) else { return nil }
+        var bytes = [UInt8](repeating:0,count:mtu)
+        for piece in pieces {
+            guard (8...mtu+7).contains(piece.count) else {return nil}
+            combine(piece.dropFirst(7),into:&bytes)
+        }
+        let tail = last.count - 7
+        return Data(last.prefix(6)) + Data([255,UInt8(tail >> 8),UInt8(tail & 255)]) + Data(bytes)
+    }
+
+    private static func combine(_ part:Data, into bytes:inout [UInt8]) {
+        part.withUnsafeBytes { (raw:UnsafeRawBufferPointer) in
+            for i in raw.indices { bytes[i] ^= raw[i] }
+        }
+    }
+
     static func split(_ packet:Data, id:UInt32) -> [Data] {
         guard !packet.isEmpty, packet.count <= 192000 else {return []}
         let count = (packet.count + mtu - 1) / mtu
@@ -21,20 +44,50 @@ struct RelayFragments {
     }
 
     mutating func accept(_ data:Data, at now:ContinuousClock.Instant = .now) -> Data? {
-        guard data.count > 7, data.count <= Self.mtu+7, data.first == 2 else {return nil}
+        guard data.count > 7, data.count <= Self.mtu+9, data.first == 2 else {return nil}
         let id = Data(data.dropFirst().prefix(4))
         let count = Int(data[data.startIndex+5]), n = Int(data[data.startIndex+6])
-        guard n < count, count <= 178, n == count-1 || data.count == Self.mtu+7 else {return nil}
+        let repair = n == 255
+        if repair {
+            guard (3...48).contains(count), data.count == Self.mtu+9 else {return nil}
+            let tail = Int(data[data.startIndex+7])*256 + Int(data[data.startIndex+8])
+            guard (1...Self.mtu).contains(tail) else {return nil}
+        } else {
+            guard n < count, count <= 178, data.count <= Self.mtu+7,
+                  n == count-1 || data.count == Self.mtu+7 else {return nil}
+        }
         frames = frames.filter { $0.value.created.duration(to:now) < .milliseconds(230) }
         if count == 1 { return Data(data.dropFirst(7)) }
+        completed = completed.filter { $0.value.duration(to:now) < .milliseconds(500) }
+        guard completed[id] == nil else {return nil}
         if frames[id] == nil {
             guard frames.count < 12 else {return nil}
             frames[id] = Assembly(created:now,parts:Array(repeating:nil,count:count),remaining:count)
         }
-        guard frames[id]?.parts.count == count, frames[id]?.parts[n] == nil else {return nil}
-        frames[id]?.parts[n] = Data(data.dropFirst(7))
-        frames[id]?.remaining -= 1
+        guard frames[id]?.parts.count == count else {return nil}
+        if repair {
+            guard frames[id]?.repair == nil else {return nil}
+            frames[id]?.repair = Data(data.dropFirst(7))
+        } else {
+            guard frames[id]?.parts[n] == nil else {return nil}
+            frames[id]?.parts[n] = Data(data.dropFirst(7))
+            frames[id]?.remaining -= 1
+        }
+        if frames[id]?.remaining == 1, let parity = frames[id]?.repair,
+           let parts = frames[id]?.parts, let missing = parts.firstIndex(where:{$0 == nil}) {
+            let tail = Int(parity[0])*256 + Int(parity[1])
+            guard missing == count-1 || parts[count-1]?.count == tail else {return nil}
+            var bytes = Array(parity.dropFirst(2))
+            for case let part? in parts {Self.combine(part,into:&bytes)}
+            frames[id]?.parts[missing] = Data(bytes.prefix(missing == count-1 ? tail : Self.mtu))
+            frames[id]?.remaining = 0
+            recovered += 1
+        }
         guard frames[id]?.remaining == 0,let full = frames.removeValue(forKey:id) else {return nil}
+        if completed.count >= 64,let oldest = completed.min(by:{$0.value < $1.value})?.key {
+            completed.removeValue(forKey:oldest)
+        }
+        completed[id] = now
         return full.parts.compactMap { $0 }.reduce(into:Data()) { $0.append($1) }
     }
 }
@@ -106,6 +159,10 @@ struct RelayDeadlines {
     private var message:UInt32 = 0
     private var window = DatagramWindow()
     private var fragments = RelayFragments()
+    private var priorRepairs = 0
+    var repaired: Int { priorRepairs + fragments.recovered }
+    private var lastParity = ContinuousClock.now - .seconds(1)
+    private(set) var paritySent = 0
     private var probe:UInt8 = 0
     private var probes = [UInt8:ContinuousClock.Instant]()
     private var lastReply = ContinuousClock.now
@@ -134,6 +191,14 @@ struct RelayDeadlines {
             guard !viable else { return }
             Task { @MainActor in
                 guard let self, self.running, self.connection === connection, self.proven else {return}
+                self.rebind()
+            }
+        }
+        connection.betterPathUpdateHandler = { [weak self, weak connection] better in
+            guard better else {return}
+            Task { @MainActor in
+                guard let self, self.running, self.connection === connection,
+                      !self.usable, self.proven else {return}
                 self.rebind()
             }
         }
@@ -170,6 +235,7 @@ struct RelayDeadlines {
         stop()
         pending = 0
         probes.removeAll()
+        priorRepairs += fragments.recovered
         fragments = RelayFragments()
         score = RegionScore()
         smoothedRTT = nil
@@ -233,12 +299,19 @@ struct RelayDeadlines {
         } else if let sealed = fragments.accept(packet) { received?(sealed) }
     }
 
-    func send(_ packet:Data) -> Bool {
+    func send(_ packet:Data, protectVideo:Bool = false) -> Bool {
         guard running,usable else {return false}
         message &+= 1
         let pieces = RelayFragments.split(packet,id:message)
         guard !pieces.isEmpty,pending + pieces.count <= 64 else {return false}
         for piece in pieces {write(piece)}
+        // No more than one extra datagram per 32 ms, with queue space reserved for voice.
+        if protectVideo, pending < 56, lastParity.duration(to:.now) >= .milliseconds(32),
+           let parity = RelayFragments.parity(pieces) {
+            lastParity = .now
+            paritySent += 1
+            write(parity)
+        }
         return true
     }
 
