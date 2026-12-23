@@ -570,4 +570,108 @@ mod tests {
 
         let _ = fs::remove_file(path);
     }
+
+    #[test]
+    fn test_carta_pair_domain_max_encryption_and_negative_cases() {
+        let dir = std::env::temp_dir().join(format!("aurum_carta_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut alice = crate::engine::AurumEngine::open(
+            dir.join("alice.aurum"),
+            "alice-pass-strong",
+            "AliceRealName",
+            "AliceMac",
+        ).unwrap();
+        let mut bob = crate::engine::AurumEngine::open(
+            dir.join("bob.aurum"),
+            "bob-pass-strong",
+            "BobRealName",
+            "BobMac",
+        ).unwrap();
+        let mallory = crate::engine::AurumEngine::open(
+            dir.join("mallory.aurum"),
+            "mallory-pass",
+            "Mallory",
+            "MalloryMac",
+        ).unwrap();
+
+        let a_pub = alice.public_bundle();
+        let b_pub = bob.public_bundle();
+        let b_otk = b_pub["one_time_key"]["curve25519_b64"].as_str().unwrap();
+
+        let bound_a = alice.bind_unique(
+            b_pub["v_id"].as_str().unwrap(),
+            "BobRealName",
+            b_pub["ed25519_b64"].as_str().unwrap(),
+            b_pub["curve25519_b64"].as_str().unwrap(),
+            Some(b_otk),
+            None,
+        ).unwrap();
+        let domain_id = bound_a["domain_id"].as_str().unwrap().to_string();
+        let pair_domain = bound_a["carta_pair_domain"].as_str().unwrap().to_string();
+        assert_eq!(pair_domain, format!("{domain_id}.cartaiv.com"));
+        assert!(!pair_domain.to_lowercase().contains("alice"));
+        assert!(!pair_domain.to_lowercase().contains("bob"));
+
+        let a_mail = bound_a["self_private_email"].as_str().unwrap();
+        let b_mail = bound_a["peer_private_email"].as_str().unwrap();
+        assert!(a_mail.starts_with("u-") && a_mail.ends_with(&format!("@{pair_domain}")));
+        assert!(b_mail.starts_with("u-") && b_mail.ends_with(&format!("@{pair_domain}")));
+        assert_ne!(a_mail, b_mail);
+        assert!(!a_mail.to_lowercase().contains("alice"));
+        assert!(!b_mail.to_lowercase().contains("bob"));
+
+        let _bound_b = bob.bind_unique(
+            a_pub["v_id"].as_str().unwrap(),
+            "AliceRealName",
+            a_pub["ed25519_b64"].as_str().unwrap(),
+            a_pub["curve25519_b64"].as_str().unwrap(),
+            None,
+            Some(&domain_id),
+        ).unwrap();
+
+        let sealed = alice.seal_carta_letter_envelope(
+            "Top Secret Subject",
+            "Confidential body with forward secrecy & domain AAD.",
+            Some(serde_json::json!([{"name": "secret.pdf", "sha256": "deadbeef"}])),
+            None,
+        ).unwrap();
+        let env = sealed["envelope"].clone();
+        let wire_str = serde_json::to_string(&env).unwrap();
+        assert!(!wire_str.contains("Top Secret Subject"));
+        assert!(!wire_str.contains("Confidential body"));
+        assert!(!wire_str.contains("AliceRealName"));
+        assert!(!wire_str.contains("BobRealName"));
+
+        let mut tampered = env.clone();
+        let mut ct_bytes = crate::crypto::b64_decode_std(tampered["ciphertext_b64"].as_str().unwrap()).unwrap();
+        let last = ct_bytes.len() - 1;
+        ct_bytes[last] ^= 0x01;
+        tampered["ciphertext_b64"] = serde_json::json!(crate::crypto::b64_encode_std(&ct_bytes));
+        assert!(bob.open_carta_letter_envelope(&tampered).is_err());
+
+        let mut wrong_domain = env.clone();
+        wrong_domain["pair_domain"] = serde_json::json!("ffffffffffffffffffffffffffffffff.cartaiv.com");
+        assert!(bob.open_carta_letter_envelope(&wrong_domain).is_err());
+
+        let m_pub = mallory.public_bundle();
+        let mut forged = env.clone();
+        forged["sender_ed25519_pub"] = m_pub["ed25519_b64"].clone();
+        assert!(bob.open_carta_letter_envelope(&forged).is_err());
+
+        let opened = bob.open_carta_letter_envelope(&env).unwrap();
+        assert_eq!(opened["letter"]["subject"].as_str().unwrap(), "Top Secret Subject");
+        assert_eq!(opened["letter"]["body"].as_str().unwrap(), "Confidential body with forward secrecy & domain AAD.");
+
+        assert!(bob.open_carta_letter_envelope(&env).is_err());
+
+        let reply = bob.seal_carta_letter_envelope("Reply Subject", "Bob replies securely!", None, None).unwrap();
+        let opened_reply = alice.open_carta_letter_envelope(&reply["envelope"]).unwrap();
+        assert_eq!(opened_reply["letter"]["subject"].as_str().unwrap(), "Reply Subject");
+        assert_eq!(opened_reply["letter"]["body"].as_str().unwrap(), "Bob replies securely!");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

@@ -159,8 +159,14 @@ struct LettersView: View {
                 VStack(spacing: 12) {
                     Text(aurumText(store.language, "选择一封书信阅读，或点击右上角写一封信。", "Select a letter to read, or write a new one."))
                         .foregroundStyle(.secondary)
+                    if let pairDom = store.aurumDomain?.vmailPrivateDomain {
+                        Text("\(aurumText(store.language, "专属加密域", "Encrypted pair domain"))：\(pairDom)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
                     if let addr = store.aurumDomain?.myVmailAddress {
-                        Text("你的独立私人邮件地址：\(addr)")
+                        Text("\(aurumText(store.language, "匿名私人信箱", "Opaque private mailbox"))：\(addr)")
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
@@ -175,6 +181,12 @@ struct LettersView: View {
         .searchable(text: $searchText, placement: .toolbar, prompt: "搜索私人书信")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    Task { await store.syncCartaLetters() }
+                } label: {
+                    Label(aurumText(store.language, "同步加密书信", "Sync encrypted letters"), systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(!store.isBound)
                 Button {
                     showCapsuleSheet = true
                 } label: {

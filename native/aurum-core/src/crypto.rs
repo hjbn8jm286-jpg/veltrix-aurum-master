@@ -3,7 +3,7 @@
 //! - AES-256-GCM authenticated encryption for local storage & encrypted attachments.
 //! - SHA-256 for safety numbers, key derivation, and attachment integrity digests.
 
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::{STANDARD as B64, STANDARD_NO_PAD as B64_NOPAD};
@@ -18,10 +18,12 @@ use vodozemac::olm::{
     Account, AccountPickle, InboundCreationResult, OlmMessage, Session, SessionConfig,
     SessionPickle,
 };
-use vodozemac::Curve25519PublicKey;
+use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
 
 pub const PROTOCOL_OLM: &str = "aurum-iv/2";
 pub const PROTOCOL_LEGACY: &str = "aurum-iv/1";
+pub const PROTOCOL_CARTA_LETTER: &str = "aurum-carta-letter/1";
+pub const CARTA_PAIR_ROOT_DOMAIN: &str = "cartaiv.com";
 
 pub fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut buf = [0u8; N];
@@ -211,4 +213,132 @@ pub fn olm_create_inbound_and_decrypt(
     let updated_account = account.pickle().encrypt(pickle_key);
     let session_pickle = session.pickle().encrypt(pickle_key);
     Ok((updated_account, sid, session_pickle, plaintext))
+}
+
+
+pub fn canonical_b64(s: &str) -> Result<String> {
+    let bytes = b64_decode_any(s)?;
+    Ok(B64.encode(bytes))
+}
+
+pub fn b64_encode_std(bytes: &[u8]) -> String {
+    B64.encode(bytes)
+}
+
+pub fn b64_decode_std(s: &str) -> Result<Vec<u8>> {
+    b64_decode_any(s)
+}
+
+/// RFC 2104 HMAC-SHA256
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let h = sha256_bytes(key);
+        k_block[..32].copy_from_slice(&h);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k_block[i];
+        opad[i] ^= k_block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(data);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer.finalize().into()
+}
+
+/// RFC 5869 HKDF-SHA256 (32-byte OKM)
+pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; 32] {
+    let prk = hmac_sha256(if salt.is_empty() { &[0u8; 32] } else { salt }, ikm);
+    let mut expand_input = Vec::with_capacity(info.len() + 1);
+    expand_input.extend_from_slice(info);
+    expand_input.push(1u8);
+    hmac_sha256(&prk, &expand_input)
+}
+
+/// AES-256-GCM authenticated encryption with domain-bound AAD (ACL1 || nonce[12] || ct+tag).
+pub fn aes_gcm_seal_with_aad(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
+    let nonce_bytes = random_bytes::<12>()?;
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("invalid aes key"))?;
+    let ct = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), Payload { msg: plaintext, aad })
+        .map_err(|_| anyhow!("aes-256-gcm-aad encrypt failed"))?;
+    let mut out = Vec::with_capacity(4 + 12 + ct.len());
+    out.extend_from_slice(b"ACL1");
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+/// AES-256-GCM authenticated decryption with domain-bound AAD.
+pub fn aes_gcm_open_with_aad(key: &[u8; 32], aad: &[u8], blob: &[u8]) -> Result<Vec<u8>> {
+    if blob.len() < 32 || &blob[..4] != b"ACL1" {
+        bail!("INVALID_CARTA_ENVELOPE_MAGIC");
+    }
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("invalid aes key"))?;
+    cipher
+        .decrypt(Nonce::from_slice(&blob[4..16]), Payload { msg: &blob[16..], aad })
+        .map_err(|_| anyhow!("CARTA_AEAD_AUTHENTICATION_FAILED"))
+}
+
+/// Sign arbitrary bytes with the local Olm Account Ed25519 identity key.
+pub fn ed25519_sign(account_pickle: &str, pickle_key: &[u8; 32], message: &[u8]) -> Result<String> {
+    let account: Account = AccountPickle::from_encrypted(account_pickle, pickle_key)
+        .context("decrypt account pickle for ed25519 sign")?
+        .into();
+    let sig = account.sign(message);
+    Ok(B64.encode(sig.to_bytes()))
+}
+
+/// Verify an Ed25519 signature against a base64-encoded 32-byte public key.
+pub fn ed25519_verify(pub_b64: &str, message: &[u8], sig_b64: &str) -> Result<()> {
+    let pub_bytes = b64_decode_any(pub_b64)?;
+    let sig_bytes = b64_decode_any(sig_b64)?;
+    let pub_arr: [u8; 32] = pub_bytes.try_into().map_err(|_| anyhow!("ed25519 pubkey must be 32 bytes"))?;
+    let pk = Ed25519PublicKey::from_slice(&pub_arr)
+        .map_err(|e| anyhow!("invalid ed25519 public key: {e}"))?;
+    let sig = Ed25519Signature::from_slice(&sig_bytes)
+        .map_err(|e| anyhow!("invalid ed25519 signature: {e}"))?;
+    pk.verify(message, &sig)
+        .map_err(|_| anyhow!("ED25519_SIGNATURE_VERIFICATION_FAILED"))
+}
+
+/// Derive a 256-bit outer AEAD key via HKDF-SHA256 bound to the pair identity keys and domain.
+#[allow(clippy::too_many_arguments)]
+pub fn derive_carta_letter_outer_key(
+    salt: &[u8; 32],
+    pair_domain: &str,
+    domain_id: &str,
+    relationship_id: &str,
+    envelope_id: &str,
+    ed_a_b64: &str,
+    ed_b_b64: &str,
+    c25519_a_b64: &str,
+    c25519_b_b64: &str,
+) -> Result<[u8; 32]> {
+    let mut members = [
+        format!("{}|{}", canonical_b64(ed_a_b64)?, canonical_b64(c25519_a_b64)?),
+        format!("{}|{}", canonical_b64(ed_b_b64)?, canonical_b64(c25519_b_b64)?),
+    ];
+    members.sort();
+    let ikm = sha256_bytes(
+        format!(
+            "AURUM-CARTA-OUTER-IKM-V1|{}|{}|{}|{}",
+            domain_id, relationship_id, members[0], members[1]
+        )
+        .as_bytes(),
+    );
+    let info = format!(
+        "AURUM-CARTA-LETTER-OUTER-V1|{}|{}|{}",
+        pair_domain, relationship_id, envelope_id
+    );
+    Ok(hkdf_sha256(salt, &ikm, info.as_bytes()))
 }

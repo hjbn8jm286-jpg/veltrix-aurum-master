@@ -13,6 +13,9 @@
 //! - RTC & Payment readiness honest metadata (`aurum-rtc` / `SIMULATED_TEST_ONLY`)
 
 use crate::crypto::{
+    aes_gcm_open_with_aad, aes_gcm_seal_with_aad, b64_decode_std, b64_encode_std,
+    canonical_b64, derive_carta_letter_outer_key, ed25519_sign, ed25519_verify,
+    CARTA_PAIR_ROOT_DOMAIN, PROTOCOL_CARTA_LETTER,
     aes_gcm_open, aes_gcm_seal, compute_safety_number, create_olm_account, derive_key_32,
     hex_lower, olm_create_inbound_and_decrypt, olm_create_outbound, olm_decrypt_existing,
     olm_encrypt, random_bytes, sha256_bytes, PROTOCOL_OLM,
@@ -283,6 +286,8 @@ pub struct PersistedState {
     received: BTreeMap<String, String>,
     #[serde(default)]
     read_sent: HashSet<String>,
+    #[serde(default)]
+    seen_letter_envelopes: HashSet<String>,
 }
 
 #[path = "device_sync.rs"]
@@ -370,6 +375,7 @@ impl AurumEngine {
                 delivery: BTreeMap::new(),
                 received: BTreeMap::new(),
                 read_sent: HashSet::new(),
+            seen_letter_envelopes: HashSet::new(),
             };
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
@@ -427,22 +433,47 @@ impl AurumEngine {
         Ok(())
     }
 
+    pub fn carta_pair_domain(&self) -> Option<String> {
+        self.state
+            .binding
+            .as_ref()
+            .map(|b| format!("{}.{}", b.domain_id.to_ascii_lowercase(), CARTA_PAIR_ROOT_DOMAIN))
+    }
+
+    pub fn opaque_private_address(&self, ed25519_pub_b64: &str) -> String {
+        let Some(ref b) = self.state.binding else {
+            return String::new();
+        };
+        let canon = canonical_b64(ed25519_pub_b64).unwrap_or_else(|_| ed25519_pub_b64.to_string());
+        let domain = format!("{}.{}", b.domain_id.to_ascii_lowercase(), CARTA_PAIR_ROOT_DOMAIN);
+        let digest = sha256_bytes(format!("AURUM-CARTA-MAILBOX-V1|{}|{}", b.domain_id, canon).as_bytes());
+        format!("u-{}@{}", hex_lower(&digest[..6]), domain)
+    }
+
+    pub fn self_private_address(&self) -> String {
+        self.opaque_private_address(&self.state.ed25519_b64)
+    }
+
+    pub fn peer_private_address(&self) -> String {
+        let Some(ref b) = self.state.binding else {
+            return String::new();
+        };
+        self.opaque_private_address(&b.peer_ed25519_b64)
+    }
+
     pub fn private_address(&self, who: &str) -> String {
         let Some(ref b) = self.state.binding else {
             return String::new();
         };
-        let clean: String = who
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .take(24)
-            .collect::<String>()
-            .to_ascii_lowercase();
-        let handle = if clean.is_empty() {
-            "member".to_string()
-        } else {
-            clean
-        };
-        format!("{handle}@{}.aurum.private", b.domain_id)
+        if who == self.state.display_name || who == self.state.v_id {
+            return self.self_private_address();
+        }
+        if who == b.peer_name || who == b.peer_vid {
+            return self.peer_private_address();
+        }
+        let domain = format!("{}.{}", b.domain_id.to_ascii_lowercase(), CARTA_PAIR_ROOT_DOMAIN);
+        let digest = sha256_bytes(format!("AURUM-CARTA-MAILBOX-V1|{}|{}", b.domain_id, who).as_bytes());
+        format!("u-{}@{}", hex_lower(&digest[..6]), domain)
     }
 
     pub fn public_bundle(&self) -> Value {
@@ -524,13 +555,18 @@ impl AurumEngine {
         });
         self.persist()?;
 
+        let pair_domain = format!("{}.{}", domain_id.to_ascii_lowercase(), CARTA_PAIR_ROOT_DOMAIN);
         Ok(json!({
             "bound": true,
             "domain_id": domain_id,
+            "carta_pair_domain": pair_domain,
+            "vmail_private_domain": pair_domain,
             "aurum_domain_uri": format!("aurum://{domain_id}"),
+            "legacy_aurum_uri": format!("aurum://{domain_id}"),
+            "relay_endpoint": format!("https://{pair_domain}/v1"),
             "safety_number": safety,
-            "self_private_email": self.private_address(&self.state.display_name),
-            "peer_private_email": self.private_address(peer_name),
+            "self_private_email": self.self_private_address(),
+            "peer_private_email": self.peer_private_address(),
             "olm_session_id": self.state.olm_session_id,
         }))
     }
@@ -546,6 +582,7 @@ impl AurumEngine {
         self.state.outbox.clear();
         self.state.received.clear();
         self.state.read_sent.clear();
+        self.state.seen_letter_envelopes.clear();
         for status in self.state.delivery.values_mut() {
             if status == "queued" || status == "relay_accepted" { *status = "cancelled".into(); }
         }
@@ -953,21 +990,449 @@ impl AurumEngine {
         })
     }
 
+
+    pub fn carta_pair_register_request(&self) -> Result<Value> {
+        let b = self.state.binding.as_ref().ok_or_else(|| anyhow!("not bound"))?;
+        let domain_id = b.domain_id.to_ascii_lowercase();
+        let pair_domain = format!("{domain_id}.{CARTA_PAIR_ROOT_DOMAIN}");
+        let my_pub = canonical_b64(&self.state.ed25519_b64)?;
+        let peer_pub = canonical_b64(&b.peer_ed25519_b64)?;
+        let mut sorted = [my_pub.clone(), peer_pub.clone()];
+        sorted.sort();
+        let ts = now_secs();
+        let msg = format!(
+            "AURUM-CARTA-REGISTER-V1|{pair_domain}|{domain_id}|{}|{}|{}|{ts}",
+            b.relationship_id, sorted[0], sorted[1]
+        );
+        let sig = ed25519_sign(&self.state.olm_account_pickle, &self.pickle_key, msg.as_bytes())?;
+        Ok(json!({
+            "url": format!("https://{pair_domain}/v1/pair/register"),
+            "pair_domain": pair_domain,
+            "body": {
+                "pair_domain": pair_domain,
+                "domain_id": domain_id,
+                "relationship_id": b.relationship_id,
+                "member_a_ed25519_pub": sorted[0],
+                "member_b_ed25519_pub": sorted[1],
+                "signer_ed25519_pub": my_pub,
+                "timestamp": ts,
+                "signature_b64": sig,
+            }
+        }))
+    }
+
+    pub fn carta_fetch_auth(&self) -> Result<Value> {
+        let b = self.state.binding.as_ref().ok_or_else(|| anyhow!("not bound"))?;
+        let pair_domain = format!("{}.{CARTA_PAIR_ROOT_DOMAIN}", b.domain_id.to_ascii_lowercase());
+        let my_pub = canonical_b64(&self.state.ed25519_b64)?;
+        let ts = now_secs();
+        let msg = format!("AURUM-CARTA-FETCH-V1|{pair_domain}|{my_pub}|{ts}");
+        let sig = ed25519_sign(&self.state.olm_account_pickle, &self.pickle_key, msg.as_bytes())?;
+        Ok(json!({
+            "url": format!("https://{pair_domain}/v1/letter/envelopes"),
+            "pair_domain": pair_domain,
+            "headers": {
+                "X-Aurum-Pub": my_pub,
+                "X-Aurum-Timestamp": ts.to_string(),
+                "X-Aurum-Signature": sig,
+            }
+        }))
+    }
+
+    pub fn carta_ack_request(&self, envelope_id: &str) -> Result<Value> {
+        let b = self.state.binding.as_ref().ok_or_else(|| anyhow!("not bound"))?;
+        let env_id = envelope_id.trim();
+        if env_id.is_empty() {
+            bail!("envelope_id cannot be empty");
+        }
+        let pair_domain = format!("{}.{CARTA_PAIR_ROOT_DOMAIN}", b.domain_id.to_ascii_lowercase());
+        let my_pub = canonical_b64(&self.state.ed25519_b64)?;
+        let ts = now_secs();
+        let msg = format!("AURUM-CARTA-ACK-V1|{pair_domain}|{env_id}|{my_pub}|{ts}");
+        let sig = ed25519_sign(&self.state.olm_account_pickle, &self.pickle_key, msg.as_bytes())?;
+        Ok(json!({
+            "url": format!("https://{pair_domain}/v1/letter/ack"),
+            "pair_domain": pair_domain,
+            "body": {
+                "envelope_id": env_id,
+                "recipient_ed25519_pub": my_pub,
+                "timestamp": ts,
+                "signature_b64": sig,
+            }
+        }))
+    }
+
+    pub fn carta_delete_pair_request(&self) -> Result<Value> {
+        let b = self.state.binding.as_ref().ok_or_else(|| anyhow!("not bound"))?;
+        let pair_domain = format!("{}.{CARTA_PAIR_ROOT_DOMAIN}", b.domain_id.to_ascii_lowercase());
+        let my_pub = canonical_b64(&self.state.ed25519_b64)?;
+        let ts = now_secs();
+        let msg = format!("AURUM-CARTA-DELETE-PAIR-V1|{pair_domain}|{my_pub}|{ts}");
+        let sig = ed25519_sign(&self.state.olm_account_pickle, &self.pickle_key, msg.as_bytes())?;
+        Ok(json!({
+            "url": format!("https://{pair_domain}/v1/pair"),
+            "pair_domain": pair_domain,
+            "headers": {
+                "X-Aurum-Pub": my_pub,
+                "X-Aurum-Timestamp": ts.to_string(),
+                "X-Aurum-Signature": sig,
+            }
+        }))
+    }
+
+    pub fn seal_carta_letter_envelope(
+        &mut self,
+        subject: &str,
+        body: &str,
+        attachments: Option<Value>,
+        deliver_at: Option<u64>,
+    ) -> Result<Value> {
+        if body.trim().is_empty() {
+            bail!("letter body cannot be empty");
+        }
+        let b = self.state.binding.as_ref().ok_or_else(|| anyhow!("not bound"))?.clone();
+        let spickle = self
+            .state
+            .olm_session_pickle
+            .as_ref()
+            .ok_or_else(|| anyhow!("no active Olm session — bind with peer one-time key or receive PreKey first"))?
+            .clone();
+
+        let domain_id = b.domain_id.to_ascii_lowercase();
+        let pair_domain = format!("{domain_id}.{CARTA_PAIR_ROOT_DOMAIN}");
+        let sender_pub = canonical_b64(&self.state.ed25519_b64)?;
+        let recipient_pub = canonical_b64(&b.peer_ed25519_b64)?;
+        let envelope_id = format!("cltr_{}", hex_lower(&random_bytes::<16>()?));
+        let now = now_secs();
+        let from_addr = self.self_private_address();
+        let to_addr = self.peer_private_address();
+
+        let inner_payload = json!({
+            "protocol": PROTOCOL_CARTA_LETTER,
+            "kind": "carta_letter",
+            "envelope_id": envelope_id,
+            "pair_domain": pair_domain,
+            "domain_id": domain_id,
+            "relationship_id": b.relationship_id,
+            "sender_vid": self.state.v_id,
+            "sender_ed25519_pub": sender_pub,
+            "recipient_ed25519_pub": recipient_pub,
+            "from_addr": from_addr,
+            "to_addr": to_addr,
+            "subject": subject.trim(),
+            "body": body,
+            "attachments": attachments.unwrap_or(Value::Null),
+            "created_at": now,
+            "deliver_at": deliver_at,
+        });
+        let inner_bytes = serde_json::to_vec(&inner_payload)?;
+        let (updated_pickle, olm_msg_type, olm_ct_b64) =
+            olm_encrypt(&spickle, &self.pickle_key, &inner_bytes)?;
+        self.state.olm_session_pickle = Some(updated_pickle);
+
+        let aad_obj = json!({
+            "protocol": PROTOCOL_CARTA_LETTER,
+            "pair_domain": pair_domain,
+            "domain_id": domain_id,
+            "relationship_id": b.relationship_id,
+            "envelope_id": envelope_id,
+            "sender_ed25519_pub": sender_pub,
+            "recipient_ed25519_pub": recipient_pub,
+        });
+        let aad_bytes = serde_json::to_vec(&aad_obj)?;
+
+        let salt = random_bytes::<32>()?;
+        let outer_key = derive_carta_letter_outer_key(
+            &salt,
+            &pair_domain,
+            &domain_id,
+            &b.relationship_id,
+            &envelope_id,
+            &sender_pub,
+            &recipient_pub,
+            &self.state.curve25519_b64,
+            &b.peer_curve25519_b64,
+        )?;
+        let outer_inner = serde_json::to_vec(&json!({
+            "olm_msg_type": olm_msg_type,
+            "olm_ciphertext_b64": olm_ct_b64,
+            "sender_curve25519_b64": self.state.curve25519_b64,
+        }))?;
+        let aead_blob = aes_gcm_seal_with_aad(&outer_key, &aad_bytes, &outer_inner)?;
+
+        let mut wire_ct = Vec::with_capacity(32 + aead_blob.len());
+        wire_ct.extend_from_slice(&salt);
+        wire_ct.extend_from_slice(&aead_blob);
+
+        let mut signed_input = Vec::with_capacity(aad_bytes.len() + wire_ct.len());
+        signed_input.extend_from_slice(&aad_bytes);
+        signed_input.extend_from_slice(&wire_ct);
+        let signature_b64 =
+            ed25519_sign(&self.state.olm_account_pickle, &self.pickle_key, &signed_input)?;
+
+        let letter = PrivateLetter {
+            letter_id: envelope_id.clone(),
+            direction: "out".to_string(),
+            from_addr,
+            to_addr,
+            subject: subject.trim().to_string(),
+            body: body.to_string(),
+            created_at: now,
+            deliver_at,
+            starred: false,
+        };
+        self.state.letters.push(letter.clone());
+        self.persist()?;
+
+        Ok(json!({
+            "url": format!("https://{pair_domain}/v1/letter/envelopes"),
+            "envelope": {
+                "protocol": PROTOCOL_CARTA_LETTER,
+                "pair_domain": pair_domain,
+                "domain_id": domain_id,
+                "relationship_id": b.relationship_id,
+                "envelope_id": envelope_id,
+                "sender_ed25519_pub": sender_pub,
+                "recipient_ed25519_pub": recipient_pub,
+                "aad_b64": b64_encode_std(&aad_bytes),
+                "ciphertext_b64": b64_encode_std(&wire_ct),
+                "signature_b64": signature_b64,
+            },
+            "letter": letter,
+        }))
+    }
+
+    pub fn open_carta_letter_envelope(&mut self, envelope: &Value) -> Result<Value> {
+        let b = self.state.binding.as_ref().ok_or_else(|| anyhow!("not bound"))?.clone();
+        let expected_domain_id = b.domain_id.to_ascii_lowercase();
+        let expected_pair_domain = format!("{expected_domain_id}.{CARTA_PAIR_ROOT_DOMAIN}");
+        let expected_sender_pub = canonical_b64(&b.peer_ed25519_b64)?;
+        let expected_recipient_pub = canonical_b64(&self.state.ed25519_b64)?;
+
+        let env_pair_domain = envelope
+            .get("pair_domain")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let env_domain_id = envelope
+            .get("domain_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let env_rel_id = envelope
+            .get("relationship_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let envelope_id = envelope
+            .get("envelope_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let sender_pub = canonical_b64(
+            envelope
+                .get("sender_ed25519_pub")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        )?;
+        let recipient_pub = canonical_b64(
+            envelope
+                .get("recipient_ed25519_pub")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        )?;
+
+        if env_pair_domain != expected_pair_domain
+            || env_domain_id != expected_domain_id
+            || env_rel_id != b.relationship_id
+        {
+            bail!("CARTA_DOMAIN_MISMATCH: envelope does not match bound pair domain");
+        }
+        if sender_pub != expected_sender_pub || recipient_pub != expected_recipient_pub {
+            bail!("CARTA_UNAUTHORIZED_SENDER: sender or recipient Ed25519 key does not match pinned partner");
+        }
+        if envelope_id.is_empty() {
+            bail!("MISSING_ENVELOPE_ID");
+        }
+        if self.state.seen_letter_envelopes.contains(envelope_id) {
+            bail!("CARTA_ENVELOPE_REPLAY_REJECTED: envelope_id already processed");
+        }
+
+        let aad_bytes = b64_decode_std(
+            envelope
+                .get("aad_b64")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("missing aad_b64"))?,
+        )?;
+        let wire_ct = b64_decode_std(
+            envelope
+                .get("ciphertext_b64")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("missing ciphertext_b64"))?,
+        )?;
+        let sig_b64 = envelope
+            .get("signature_b64")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("missing signature_b64"))?;
+
+        let mut signed_input = Vec::with_capacity(aad_bytes.len() + wire_ct.len());
+        signed_input.extend_from_slice(&aad_bytes);
+        signed_input.extend_from_slice(&wire_ct);
+        ed25519_verify(&expected_sender_pub, &signed_input, sig_b64)?;
+
+        let aad_json: Value = serde_json::from_slice(&aad_bytes)
+            .map_err(|_| anyhow!("INVALID_AAD_JSON"))?;
+        if aad_json.get("protocol").and_then(|v| v.as_str()) != Some(PROTOCOL_CARTA_LETTER)
+            || aad_json
+                .get("pair_domain")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref()
+                != Some(expected_pair_domain.as_str())
+            || aad_json
+                .get("domain_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref()
+                != Some(expected_domain_id.as_str())
+            || aad_json.get("relationship_id").and_then(|v| v.as_str())
+                != Some(b.relationship_id.as_str())
+            || aad_json.get("envelope_id").and_then(|v| v.as_str()) != Some(envelope_id)
+            || canonical_b64(aad_json.get("sender_ed25519_pub").and_then(|v| v.as_str()).unwrap_or(""))
+                .ok()
+                .as_deref()
+                != Some(expected_sender_pub.as_str())
+            || canonical_b64(aad_json.get("recipient_ed25519_pub").and_then(|v| v.as_str()).unwrap_or(""))
+                .ok()
+                .as_deref()
+                != Some(expected_recipient_pub.as_str())
+        {
+            bail!("CARTA_AAD_BINDING_MISMATCH: AAD fields do not match bound pair");
+        }
+
+        if wire_ct.len() < 32 + 32 {
+            bail!("CARTA_CIPHERTEXT_TRUNCATED");
+        }
+        let mut salt = [0u8; 32];
+        salt.copy_from_slice(&wire_ct[..32]);
+        let outer_key = derive_carta_letter_outer_key(
+            &salt,
+            &expected_pair_domain,
+            &expected_domain_id,
+            &b.relationship_id,
+            envelope_id,
+            &expected_sender_pub,
+            &expected_recipient_pub,
+            &b.peer_curve25519_b64,
+            &self.state.curve25519_b64,
+        )?;
+        let outer_pt = aes_gcm_open_with_aad(&outer_key, &aad_bytes, &wire_ct[32..])?;
+        let outer_json: Value = serde_json::from_slice(&outer_pt)?;
+        let olm_msg_type = outer_json
+            .get("olm_msg_type")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| anyhow!("missing olm_msg_type"))? as u8;
+        let olm_ct_b64 = outer_json
+            .get("olm_ciphertext_b64")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("missing olm_ciphertext_b64"))?;
+
+        let pt_bytes = if let Some(ref spickle) = self.state.olm_session_pickle {
+            let (updated, pt) =
+                olm_decrypt_existing(spickle, &self.pickle_key, olm_msg_type, olm_ct_b64)?;
+            self.state.olm_session_pickle = Some(updated);
+            pt
+        } else {
+            if olm_msg_type != 0 {
+                bail!("no existing Olm session and incoming letter is not a PreKey (type 0)");
+            }
+            let (updated_acct, sid, spickle, pt) = olm_create_inbound_and_decrypt(
+                &self.state.olm_account_pickle,
+                &self.pickle_key,
+                &b.peer_curve25519_b64,
+                olm_ct_b64,
+            )?;
+            self.state.olm_account_pickle = updated_acct;
+            self.state.olm_session_id = Some(sid);
+            self.state.olm_session_pickle = Some(spickle);
+            pt
+        };
+
+        let inner: Value = serde_json::from_slice(&pt_bytes)?;
+        if inner.get("protocol").and_then(|v| v.as_str()) != Some(PROTOCOL_CARTA_LETTER)
+            || inner.get("envelope_id").and_then(|v| v.as_str()) != Some(envelope_id)
+            || inner
+                .get("pair_domain")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref()
+                != Some(expected_pair_domain.as_str())
+            || inner.get("relationship_id").and_then(|v| v.as_str())
+                != Some(b.relationship_id.as_str())
+        {
+            bail!("CARTA_INNER_METADATA_MISMATCH");
+        }
+
+        let subject = inner
+            .get("subject")
+            .and_then(|v| v.as_str())
+            .unwrap_or("私人书信")
+            .to_string();
+        let body = inner
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let created_at = inner
+            .get("created_at")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_else(now_secs);
+        let deliver_at = inner.get("deliver_at").and_then(|v| v.as_u64());
+
+        let letter = PrivateLetter {
+            letter_id: envelope_id.to_string(),
+            direction: "in".to_string(),
+            from_addr: self.peer_private_address(),
+            to_addr: self.self_private_address(),
+            subject,
+            body,
+            created_at,
+            deliver_at,
+            starred: false,
+        };
+        self.state.seen_letter_envelopes.insert(envelope_id.to_string());
+        self.state.letters.push(letter.clone());
+        self.persist()?;
+
+        let ack_req = self.carta_ack_request(envelope_id)?;
+        Ok(json!({
+            "letter": letter,
+            "attachments": inner.get("attachments").cloned().unwrap_or(Value::Null),
+            "ack_request": ack_req,
+        }))
+    }
+
     pub fn snapshot(&self) -> Value {
         let binding_val = match &self.state.binding {
-            Some(b) => json!({
-                "bound": true,
-                "relationship_id": b.relationship_id,
-                "peer_vid": b.peer_vid,
-                "peer_name": b.peer_name,
-                "domain_id": b.domain_id,
-                "aurum_domain_uri": format!("aurum://{}", b.domain_id),
-                "domain_alias": b.domain_alias,
-                "safety_number": b.safety_number,
-                "bound_at": b.bound_at,
-                "self_private_email": self.private_address(&self.state.display_name),
-                "peer_private_email": self.private_address(&b.peer_name),
-            }),
+            Some(b) => {
+                let pair_domain = format!("{}.{}", b.domain_id.to_ascii_lowercase(), CARTA_PAIR_ROOT_DOMAIN);
+                json!({
+                    "bound": true,
+                    "relationship_id": b.relationship_id,
+                    "peer_vid": b.peer_vid,
+                    "peer_name": b.peer_name,
+                    "domain_id": b.domain_id,
+                    "carta_pair_domain": pair_domain,
+                    "vmail_private_domain": pair_domain,
+                    "aurum_domain_uri": format!("aurum://{}", b.domain_id),
+                    "legacy_aurum_uri": format!("aurum://{}", b.domain_id),
+                    "relay_endpoint": format!("https://{pair_domain}/v1"),
+                    "domain_alias": b.domain_alias,
+                    "safety_number": b.safety_number,
+                    "bound_at": b.bound_at,
+                    "self_private_email": self.self_private_address(),
+                    "peer_private_email": self.peer_private_address(),
+                })
+            },
             None => json!({ "bound": false }),
         };
         json!({
@@ -1410,6 +1875,27 @@ impl AurumEngine {
                 args.get("file_key_b64").and_then(|v| v.as_str()).unwrap_or(""),
                 args.get("sha256").and_then(|v| v.as_str()).unwrap_or(""),
             ),
+            "carta.pair_register_request" => self.carta_pair_register_request(),
+            "carta.fetch_auth" => self.carta_fetch_auth(),
+            "carta.ack_request" => self.carta_ack_request(
+                args.get("envelope_id").and_then(|v| v.as_str()).unwrap_or(""),
+            ),
+            "carta.delete_pair_request" => self.carta_delete_pair_request(),
+            "letter.seal_carta_envelope" => {
+                if args.get("cc").is_some() || args.get("bcc").is_some() {
+                    bail!("V_MAIL_PRIVATE_ISOLATION: CC/BCC and multi-recipient forwarding are forbidden");
+                }
+                self.seal_carta_letter_envelope(
+                    args.get("subject").and_then(|v| v.as_str()).unwrap_or("私人书信"),
+                    args.get("body").and_then(|v| v.as_str()).unwrap_or(""),
+                    args.get("attachments").cloned(),
+                    args.get("deliver_at").and_then(|v| v.as_u64()),
+                )
+            }
+            "letter.open_carta_envelope" => {
+                let env_val = args.get("envelope").unwrap_or(&args);
+                self.open_carta_letter_envelope(env_val)
+            }
             "letter.send_local" => {
                 let subject = args.get("subject").and_then(|v| v.as_str()).unwrap_or("私人书信").trim();
                 let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("").trim();

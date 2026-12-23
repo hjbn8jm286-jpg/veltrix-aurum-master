@@ -47,6 +47,7 @@ public final class AurumAppStore: ObservableObject {
     @Published public var identity: AurumIdentity?
     @Published public var bindingStatus: AurumBindingStatus = AurumBindingStatus(bound: false, binding: nil, pendingInvites: [])
     @Published public var aurumDomain: AurumDomainInfo?
+    @Published public var cartaRelayLive: Bool = false
     @Published public var safetyNumber: String = ""
     @Published public var safetyVerified: Bool = false
     @Published public var messages: [AurumMessage] = []
@@ -277,20 +278,22 @@ public final class AurumAppStore: ObservableObject {
                 pendingInvites: []
             )
             self.safetyNumber = (bObj["safety_number"] as? String) ?? ""
+            let pairDom = (bObj["carta_pair_domain"] as? String) ?? (bObj["vmail_private_domain"] as? String)
             self.aurumDomain = AurumDomainInfo(
                 domainSlug: bObj["domain_id"] as? String,
                 vosPrivateUri: bObj["aurum_domain_uri"] as? String,
-                vmailPrivateDomain: nil,
+                vmailPrivateDomain: pairDom,
                 myVmailAddress: bObj["self_private_email"] as? String,
                 peerVmailAddress: bObj["peer_private_email"] as? String,
                 customAlias: bObj["domain_alias"] as? String,
                 pendingCustomAlias: nil,
-                publicDnsDeployed: false
+                publicDnsDeployed: self.cartaRelayLive
             )
         } else {
             self.bindingStatus = AurumBindingStatus(bound: false, binding: nil, pendingInvites: [])
             self.safetyNumber = ""
             self.aurumDomain = nil
+            self.cartaRelayLive = false
         }
 
         readSent = Set(snap["read_sent"] as? [String] ?? [])
@@ -1412,4 +1415,15 @@ public final class AurumAppStore: ObservableObject {
         guard let data = try? JSONSerialization.data(withJSONObject: normalized, options: []) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
     }
+
+    @MainActor
+    public func syncCartaLetters() async {
+        guard let bridge = rustBridge, isBound else { return }
+        let res = await CartaPairLetterClient.fetchAndOpenLetters(bridge: bridge)
+        self.cartaRelayLive = res.relayLive
+        if let snap = try? await bridge.invoke(op: "core.snapshot") {
+            self.applyRustSnapshot(snap, fallbackDeviceLabel: self.identity?.deviceLabel ?? "Mac")
+        }
+    }
+
 }

@@ -177,16 +177,27 @@ extension AurumAppStore {
             return try await zeroPythonDownloadAttachment(bridge: bridge, params: params)
 
         case "letters.send":
-            var letterArgs: [String: Any] = [
-                "subject": params["title"] as? String ?? "私人书信",
-                "body": params["body"] as? String ?? "",
-            ]
-            if let deliver = params["deliver_at"] {
-                letterArgs["deliver_at"] = deliver
-            } else {
-                let text = (params["title"] as? String ?? "") + "\n\n" + (params["body"] as? String ?? "")
-                return try await zeroPythonSendSealed(bridge:bridge,kind:"letter",body:text,attachment:nil)
+            let subject = params["title"] as? String ?? "私人书信"
+            let body = params["body"] as? String ?? ""
+            let deliver = params["deliver_at"]
+            if let (sealed, live) = try? await CartaPairLetterClient.sendEncryptedLetter(
+                bridge: bridge,
+                subject: subject,
+                body: body,
+                deliverAt: deliver
+            ) {
+                await MainActor.run { self.cartaRelayLive = live }
+                if !live && deliver == nil && nativeRelay.registered {
+                    let text = subject + "\n\n" + body
+                    _ = try? await zeroPythonSendSealed(bridge: bridge, kind: "letter", body: text, attachment: nil)
+                }
+                return sealed
             }
+            var letterArgs: [String: Any] = [
+                "subject": subject,
+                "body": body,
+            ]
+            if let deliver { letterArgs["deliver_at"] = deliver }
             return try await bridge.invoke(op: "letter.send_local", args: letterArgs)
 
         case "letters.save_draft", "letters.save_to_memory":

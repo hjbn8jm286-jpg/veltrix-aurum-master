@@ -378,6 +378,13 @@ public enum AurumLocalization {
         "Workspace Meeting": ["工作會議", "ワークスペース会議", "작업 공간 회의", "Riunione spazio di lavoro", "Réunion d'espace de travail", "Arbeitsbereich-Besprechung", "Reunión del espacio de trabajo"],
         "Workspace Meeting Handoff (Active + Zero Auto-Join)": ["工作空間會議交接（Active + 個人空間不自動入會）", "ワークスペース会議引き継ぎ（Active・自動参加なし）", "작업 공간 회의 인계(Active + 자동 참여 차단)", "Passaggio riunione spazio di lavoro (Active + zero auto-accesso)", "Passation de réunion (Active + zéro auto-adhésion)", "Besprechungsübergabe (Active + kein Auto-Beitritt)", "Traspaso de reunión (Active + sin autoinclusión)"],
         "joined meeting": ["已加入會議", "が会議に参加しました", "님이 회의에 참가했습니다", "è entrato nella riunione", "a rejoint la réunion", "ist der Besprechung beigetreten", "se unió a la reunión"],
+        "Encrypted Letter domain": ["加密書信域", "暗号化レタードメイン", "암호화 편지 도메인", "Dominio lettere crittografato", "Domaine de lettres chiffré", "Verschlüsselte Brief-Domain", "Dominio cifrado de cartas"],
+        "Domain routing status": ["公網路由狀態", "ドメインルーティング状態", "도메인 라우팅 상태", "Stato routing dominio", "État du routage de domaine", "Domain-Routing-Status", "Estado de enrutamiento"],
+        "cartaiv.com pure-ciphertext DNS active": ["cartaiv.com 純密文路由已啟用", "cartaiv.com 純暗号文DNS有効", "cartaiv.com 순수 암호문 DNS 활성", "DNS puro testo cifrato cartaiv.com attivo", "DNS texte chiffré cartaiv.com actif", "cartaiv.com reines Geheimtext-DNS aktiv", "DNS de texto cifrado cartaiv.com activo"],
+        "Local E2EE ready (auto-activates online)": ["本機加密就緒（連網自動啟用）", "ローカルE2EE準備完了（オンラインで自動有効化）", "로컬 E2EE 준비됨(온라인 시 자동 활성화)", "E2EE locale pronto (si attiva online)", "E2EE local prêt (activation auto en ligne)", "Lokale E2EE bereit (online automatisch aktiv)", "E2EE local listo (se activa en línea)"],
+        "Encrypted pair domain": ["專屬加密域", "専用暗号化ドメイン", "전용 암호화 도메인", "Dominio coppia crittografato", "Domaine de paire chiffré", "Verschlüsselte Paar-Domain", "Dominio cifrado de pareja"],
+        "Opaque private mailbox": ["匿名私人信箱", "匿名プライベートメールボックス", "익명 프라이빗 사서함", "Casella privata anonima", "Boîte privée anonyme", "Anonymes privates Postfach", "Buzón privado anónimo"],
+        "Sync encrypted letters": ["同步加密書信", "暗号化手紙を同期", "암호화 편지 동기화", "Sincronizza lettere crittografate", "Synchroniser les lettres chiffrées", "Verschlüsselte Briefe synchronisieren", "Sincronizar cartas cifradas"],
         "macOS Keychain": ["macOS 鑰匙圈", "macOS キーチェーン", "macOS 키체인", "Portachiavi macOS", "Trousseau macOS", "macOS-Schlüsselbund", "Llavero de macOS"],
 
     ]

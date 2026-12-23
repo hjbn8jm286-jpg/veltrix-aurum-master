@@ -29,6 +29,15 @@ struct MeView: View {
                     LabeledContent(aurumText(store.language, "连接状态", "Connection status"), value: "已配对")
                     LabeledContent(aurumText(store.language, "对方", "Partner"), value: b.peerDisplayName ?? "已配对")
                     if let dom = store.aurumDomain {
+                        if let pairDom = dom.vmailPrivateDomain {
+                            LabeledContent(aurumText(store.language, "加密书信域", "Encrypted Letter domain"), value: pairDom)
+                            LabeledContent(
+                                aurumText(store.language, "公网路由状态", "Domain routing status"),
+                                value: dom.publicDnsDeployed == true
+                                    ? aurumText(store.language, "cartaiv.com 纯密文路由已启用", "cartaiv.com pure-ciphertext DNS active")
+                                    : aurumText(store.language, "本地加密就绪（联网自动激活）", "Local E2EE ready (auto-activates online)")
+                            )
+                        }
                         if let mail=dom.myVmailAddress { LabeledContent(aurumText(store.language, "私人信箱", "Private mailbox"),value:mail) }
                         HStack {
                             TextField(aurumText(store.language, "提议双方确认的自定义别名", "Propose custom alias"), text: $customAliasInput)
