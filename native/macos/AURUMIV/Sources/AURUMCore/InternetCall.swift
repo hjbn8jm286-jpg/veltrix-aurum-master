@@ -56,6 +56,15 @@ struct CallRouteHold {
 enum CallResumeWindow {
     // Keep the local deadline shorter than the relay's 30-second retention.
     static let limit = Duration.seconds(25)
+    static func probeTimeout(previous:Duration?, mediaIdle:Duration) -> Duration {
+        // A missing pong alone is not evidence of a failed media path.
+        guard mediaIdle >= .milliseconds(1500), let previous, previous < .milliseconds(600)
+        else { return .seconds(4) }
+        return .seconds(2)
+    }
+    static func handshakeLimit(_ failure:Int) -> Duration {
+        .seconds(6 + (min(5, max(1,failure)) - 1) * 2)
+    }
     static func pause(_ failure: Int) -> Duration {
         .milliseconds(min(1500, 250 * min(6,max(1,failure))))
     }
@@ -77,7 +86,12 @@ enum CallResumeWindow {
     private var signalProbe: Task<Void,Never>?
     private var probeSent: ContinuousClock.Instant?
 
+    private var recentPing: Duration?
+    private var lastMedia = ContinuousClock.now
+
     private func watchSignaling() {
+        recentPing = nil
+        lastMedia = .now
         signalProbe?.cancel()
         probeSent = nil
         signalProbe = Task { [weak self] in
@@ -86,7 +100,9 @@ enum CallResumeWindow {
                 guard let self, self.online, let id = self.current, self.resumable == id,
                       let socket = self.channel else { return }
                 if let sent = self.probeSent {
-                    if sent.duration(to:.now) >= .seconds(4) {
+                    let timeout = CallResumeWindow.probeTimeout(previous:self.recentPing,
+                        mediaIdle:self.lastMedia.duration(to:.now))
+                    if sent.duration(to:.now) >= timeout {
                         socket.cancel(with:.goingAway,reason:nil)
                         return
                     }
@@ -99,6 +115,7 @@ enum CallResumeWindow {
                         guard let self,let socket,self.channel === socket,self.probeSent == sent else {return}
                         self.probeSent = nil
                         if error != nil { socket.cancel(with:.goingAway,reason:nil) }
+                        else { self.recentPing = sent.duration(to:.now) }
                     }
                 }
             }
@@ -170,6 +187,7 @@ enum CallResumeWindow {
               grant.host == channel?.originalRequest?.url?.host,grant.host.utf8.count <= 253 else { return }
         let path = RTCPath()
         rtc = path
+        path.alternateReady = { [weak self] in self?.udp?.usable == true }
         path.signalingReady = { [weak self] in self?.online == true }
         path.route = { [weak self,weak path] value in
             guard let self,let path,self.rtc === path else {return}
@@ -259,6 +277,18 @@ enum CallResumeWindow {
             defer { deadline?.cancel() }
             while !Task.isCancelled {
                 do {
+                    // Bound a black-holed socket separately from the whole
+                    // recovery window so another interface can still try.
+                    var handshake: Task<Void,Never>?
+                    if restoring != nil {
+                        let limit = CallResumeWindow.handshakeLimit(failures)
+                        handshake = Task { [weak self, weak socket = active] in
+                            do { try await Task.sleep(for:limit) } catch { return }
+                            guard let self, let socket, self.channel === socket, !self.online else {return}
+                            socket.cancel(with:.goingAway,reason:nil)
+                        }
+                    }
+                    defer { handshake?.cancel() }
                     let login = restoring.map { "resume "+$0+" "+token } ?? token
                     try await active.send(.string(login))
                     while !Task.isCancelled {
@@ -269,6 +299,7 @@ enum CallResumeWindow {
                                 await self.disconnect()
                                 return
                             }
+                            handshake?.cancel()
                             deadline?.cancel()
                             deadline = nil
                             restoring = nil
@@ -467,6 +498,7 @@ enum CallResumeWindow {
         try await channel.send(.data(Data([type])+Data(id.utf8)+packet))
     }
     private func deliver(_ kind:AurumSFrameCipher.MediaKind,_ payload:Data,_ kid:UInt32,_ counter:UInt64) {
+        lastMedia = .now
         if kind == .audioPCM16, payload.count != 640, payload.starts(with:Data("AUR-OP1:".utf8)) {
             if let pcm = codec?.decode(payload) { media?.receiveInternet(kind,pcm,kid,counter) }
             return

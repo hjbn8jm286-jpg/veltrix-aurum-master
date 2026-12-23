@@ -44,6 +44,8 @@ public final class CallVideoBudget: @unchecked Sendable {
     private var constrained = false
     private var viaRTC = false
     private var samples = [Duration]()
+    private var lastFeedback: ContinuousClock.Instant?
+    private var elevated = false
     // AIMD encoder ceiling. Quantize updates to limit VideoToolbox resets.
     private var ceiling = 1_600_000
     private var quiet = 0
@@ -55,7 +57,7 @@ public final class CallVideoBudget: @unchecked Sendable {
         lock.withLock { viaRTC && link > 0 && pressureEvents == 0 ? .milliseconds(550) : .seconds(1) }
     }
     private var clean = 0
-    func resetBaseline() { lock.withLock { samples.removeAll(); stable = 0; clean = 0; quiet = 0 } }
+    func resetBaseline() { lock.withLock { samples.removeAll(); elevated = false; lastFeedback = nil; stable = 0; clean = 0; quiet = 0 } }
     private var link = 0
     private var local = 0
     private var stable = 0
@@ -74,7 +76,7 @@ public final class CallVideoBudget: @unchecked Sendable {
             pressureEvents = 0
             constrained = true
             viaRTC = rtc
-            samples.removeAll()
+            samples.removeAll(); elevated = false; lastFeedback = nil
             link = 2
             clean = 0
             stable = 0
@@ -82,7 +84,7 @@ public final class CallVideoBudget: @unchecked Sendable {
     }
 
     func resetLink() {
-        lock.withLock { constrained = false; viaRTC = false; samples.removeAll(); link = 0; stable = 0; clean = 0 }
+        lock.withLock { constrained = false; viaRTC = false; samples.removeAll(); elevated = false; lastFeedback = nil; link = 0; stable = 0; clean = 0 }
     }
 
     func observeLink(loss: Double, rtt: Duration) {
@@ -93,9 +95,22 @@ public final class CallVideoBudget: @unchecked Sendable {
             var pressure = rtt
             if viaRTC && rtt < .milliseconds(1250) {
                 // Forget a previous route's minimum after twelve feedback intervals.
+                let now = ContinuousClock.now
+                if let lastFeedback, lastFeedback.duration(to:now) > .seconds(3) {
+                    samples.removeAll()
+                    stable = 0
+                    elevated = false
+                }
+                lastFeedback = now
                 samples.append(rtt)
                 if samples.count > 12 { samples.removeFirst() }
-                pressure = rtt - (samples.min() ?? rtt)
+                let ordered = samples.sorted()
+                // Reject an isolated low outlier on a variable long-haul path.
+                let floor = ordered[ordered.count >= 8 && ordered[0] >= .milliseconds(350) ? 1 : 0]
+                pressure = max(.zero, rtt - floor)
+                // On distant links cut bitrate immediately, but wait for a
+                // second moderate spike before requesting a resolution change.
+                // Severe queue growth and actual loss still act immediately.
             }
             if constrained {
                 if pressure >= .milliseconds(220) || loss >= 0.03 {
@@ -111,6 +126,10 @@ public final class CallVideoBudget: @unchecked Sendable {
                     }
                 } else { quiet = 0 }
             }
+            let isolated = viaRTC && rtt >= .milliseconds(700) && pressure >= .milliseconds(220)
+                && pressure < .milliseconds(500) && samples.count >= 8 && (samples.min() ?? .zero) >= .milliseconds(700) && loss < 0.015 && !elevated && link == 0
+            elevated = pressure >= .milliseconds(220)
+            if isolated { stable = 0; clean = 0; return }
             let rapid = viaRTC && loss == 0 && rtt < .milliseconds(150)
                 && pressure < .milliseconds(60) && pressureEvents == 0
             clean = rapid ? min(3,clean + 1) : 0

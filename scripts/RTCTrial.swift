@@ -75,6 +75,7 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
     static var captureSize = ""
     private var camera: TrialCamera?
     var interruptSession: URLSession?
+    var endurance: Bool { real && ProcessInfo.processInfo.environment["AURUM_TEST_ENDURANCE"] == "1" }
     var verifyResume: Bool { ProcessInfo.processInfo.environment["AURUM_TEST_RESUME"] == "1" }
 
     var real: Bool { ProcessInfo.processInfo.environment["AURUM_TEST_CAMERA"] == "1" }
@@ -127,8 +128,8 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
         guard let raw = env["AURUM_LAB_URL"],let url = URL(string:raw),let token = env[key],
               let secret = env["AURUM_LAB_SESSION"],env["AURUM_CONTINUUM_LOOPBACK"] == "1"
         else { throw URLError(.badURL) }
-        route.preferDatagrams = env["FORCE"] == "udp"
-        route.relayOnly = env["FORCE"] == "turn" || route.preferDatagrams
+        route.preferDatagrams = env["FORCE"] == "udp" || endurance
+        route.relayOnly = env["FORCE"] == "turn" || env["FORCE"] == "udp"
         route.allowRTC = env["FORCE"] != "wss"
         bridge.setMuted(true)
         if verifyResume && key == "AURUM_LAB_B" {
@@ -213,12 +214,13 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
         all = 0; decoded = 0; mid = 0; low = 0; worst = .zero; last = start
         let baseRTC = route.rtcVideo, baseWSS = route.wssVideo, baseUDP = route.udpVideo
         var timeline = [[String:Any]]()
-        for _ in 0..<(real ? 660 : 225) {
+        for _ in 0..<(endurance ? 980 : (real ? 660 : 225)) {
             let path = monitor.currentPath
             let access = path.usesInterfaceType(.cellular) ? "cellular" : (path.usesInterfaceType(.wifi) ? "wifi" : "other")
             worst = max(worst,(last ?? start).duration(to:.now))
             let time = start.duration(to:.now).components
-            timeline.append(["t":Double(time.seconds)+Double(time.attoseconds)/1e18,
+            if endurance && time.seconds >= 180 { route.preferDatagrams = false }
+            timeline.append(["attempt":route.rtc?.attempt ?? -1,"udp":route.udpVideo-baseUDP,"rtc":route.rtcVideo-baseRTC,"wss":route.wssVideo-baseWSS,"t":Double(time.seconds)+Double(time.attoseconds)/1e18,
                 "frames":all,"full":decoded,"path":route.mediaPath,"online":route.online,
                 "ms":Double(worst.components.seconds)*1000+Double(worst.components.attoseconds)/1e15])
             Self.mark("\(access) \(route.mediaPath) rx=\(route.rtc?.received ?? 0) tx=\(route.rtc?.sent ?? 0) frames=\(all) fhd=\(decoded) mid=\(mid) low=\(low) gap=\(worst) time=\(start.duration(to:.now)) rtc=\(route.rtcVideo-baseRTC) wss=\(route.wssVideo-baseWSS) udp=\(route.udpVideo-baseUDP) backup=\(route.backupCount) "+bridge.qualityLine)
@@ -260,7 +262,7 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
             caller.last = start
             let original = caller.route.current
             var restored = false
-            for i in 1...(caller.verifyResume ? 120 : (caller.real ? 600 : 180)) {
+            for i in 1...(caller.verifyResume ? 120 : (caller.endurance ? 900 : (caller.real ? 600 : 180))) {
                 try await Task.sleep(until:start + .seconds(i),clock:.continuous)
                 guard caller.bridge.active else {
                     print("trial ended early",i,"received",caller.all,"gap",caller.worst,"source",RelayTrial.captureSize,"firstFrameMS",caller.firstFrameMS,"firstFullMS",caller.firstFullMS)
@@ -268,6 +270,7 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
                     return
                 }
                 caller.worst = max(caller.worst,(caller.last ?? start).duration(to:.now))
+                if caller.endurance && i == 180 { caller.route.preferDatagrams = false }
                 if i == 20, let session = caller.interruptSession {
                     let tasks = await session.allTasks
                     guard let socket = tasks.compactMap({$0 as? URLSessionWebSocketTask}).first else {
@@ -281,7 +284,7 @@ private final class TrialCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
                     print("resumed same call",restored,"at",i)
                 }
                 if i % 2 == 0 {
-                    print("elapsed",i,"frames",caller.all,"1080",caller.decoded,"720",caller.mid,"480",caller.low,"gap",caller.worst,"rtc",caller.route.rtcVideo,"udp",caller.route.udpVideo,"wss",caller.route.wssVideo,caller.bridge.qualityLine,"path",caller.route.mediaPath,"online",caller.route.online)
+                    print("elapsed",i,"frames",caller.all,"1080",caller.decoded,"720",caller.mid,"480",caller.low,"gap",caller.worst,"rtc",caller.route.rtcVideo,"udp",caller.route.udpVideo,"wss",caller.route.wssVideo,caller.bridge.qualityLine,"path",caller.route.mediaPath,"online",caller.route.online,"attempt",caller.route.rtc?.attempt ?? -1)
                     fflush(stdout)
                 }
             }

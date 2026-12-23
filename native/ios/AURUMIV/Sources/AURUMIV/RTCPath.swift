@@ -53,6 +53,16 @@ struct RTCRecovery {
         return (slowSince ?? now).duration(to:now) >= .seconds(6)
     }
 
+    // A responsive but slow candidate can stay on standby while UDP carries
+    // media. An actual outage still uses the short recovery deadline.
+    static func retryDelay(attempt: Int, extended: Bool, negotiated: Bool,
+                           responsive: Bool, hasAlternate: Bool) -> Duration {
+        guard extended else { return .seconds(13 + min(2,max(0,attempt)) * 5) }
+        if responsive && hasAlternate { return .seconds(45) }
+        if hasAlternate && attempt >= 3 { return .seconds(20) }
+        return .seconds(negotiated ? 5 : 12)
+    }
+
     private var last: UInt8?
     private var count = 0
     private var previousStall: ContinuousClock.Instant?
@@ -107,11 +117,11 @@ struct RTCRecovery {
     private(set) var smoothedRTT: Double?
     private var protectUntil = ContinuousClock.now
     var protectMedia: Bool {
-        available && !paused && (ContinuousClock.now < protectUntil || (smoothedRTT ?? 0) >= 0.28)
+        available && !paused && (ContinuousClock.now < protectUntil || lastReply.duration(to:.now) > timeout / 2)
     }
     private var timeout: Duration {
         let rtt = smoothedRTT ?? (relayed ? 0.53 : 0.24)
-        return .seconds(min(1.2,max(0.62,1.65*rtt + 0.19)))
+        return .seconds(min(1.8,max(0.62,1.65*rtt + 0.19)))
     }
     private var health = RTCRecovery()
     private var lastReply = ContinuousClock.now
@@ -119,6 +129,7 @@ struct RTCRecovery {
     private var sequence:UInt8 = 0
     private var extended = false
     var signalingReady: (() -> Bool)?
+    var alternateReady: (() -> Bool)?
     private var retryDeadline: ContinuousClock.Instant?
     private var watchdog: Task<Void,Never>?
     private(set) var sent = 0, received = 0, dropped = 0
@@ -149,8 +160,11 @@ struct RTCRecovery {
                         continue
                     }
                     _ = self.health.slowTCPRetry(attempt:self.attempt,forced:self.forcedRelay,rtt:nil)
-                    let delay = self.extended ? (self.descriptionSet ? 5 : 12) : (13 + self.attempt * 5)
-                    guard self.lastProgress.duration(to:.now) > .seconds(delay),
+                    let delay = RTCRecovery.retryDelay(attempt:self.attempt, extended:self.extended,
+                        negotiated:self.descriptionSet,
+                        responsive:self.available && self.smoothedRTT != nil && self.lastReply.duration(to:.now) < .seconds(2),
+                        hasAlternate:self.alternateReady?() == true)
+                    guard self.lastProgress.duration(to:.now) > delay,
                           self.peerSupportsRetry || !self.descriptionSet else {continue}
                     self.retry(grant)
                 }
@@ -354,7 +368,7 @@ struct RTCRecovery {
                     _ = channel.sendData(LKRTCDataBuffer(data:Data([1,id]),isBinary:true))
                 } else if bytes[0] == 1, let start = self.pending.removeValue(forKey:id) {
                     let rtt = start.duration(to:.now)
-                    if rtt < .milliseconds(1100) {
+                    if rtt < .milliseconds(1800) {
                         let sample = Double(rtt.components.seconds) + Double(rtt.components.attoseconds) / 1e18
                         self.smoothedRTT = (self.smoothedRTT ?? sample) * 0.8 + sample * 0.2
                         self.lastReply = .now

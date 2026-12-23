@@ -82,6 +82,17 @@ struct RegionScore {
     }
 }
 
+struct RelayDeadlines {
+    let silent: Duration
+    let probe: Duration
+    init(rtt: Double?) {
+        let seconds = rtt.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+        silent = .milliseconds(Int(min(1800, max(930, seconds * 1400 + 240)).rounded()))
+        // Permit bootstrap on a distant relay, but bound outstanding probes.
+        probe = .milliseconds(seconds == 0 ? 2200 : Int(min(2400, max(1250, seconds * 1700 + 300)).rounded()))
+    }
+}
+
 @MainActor final class DatagramPath {
     private var connection:NWConnection
     private let host: NWEndpoint.Host
@@ -136,11 +147,12 @@ struct RegionScore {
                     self.rebind()
                     return
                 }
-                if self.lastReply.duration(to:.now) > .milliseconds(930) {
+                let deadlines = RelayDeadlines(rtt:self.smoothedRTT)
+                if self.lastReply.duration(to:.now) > deadlines.silent {
                     self.good = 0
                     if self.usable { self.usable = false; self.changed?() }
                 }
-                let expired = self.probes.filter { $0.value.duration(to:.now) >= .milliseconds(1250) }
+                let expired = self.probes.filter { $0.value.duration(to:.now) >= deadlines.probe }
                 for id in expired.keys {
                     self.probes.removeValue(forKey:id)
                     self.score.sample(nil)
@@ -206,17 +218,17 @@ struct RegionScore {
         if packet.count == 2 {
             if packet[0] == 0 {write(Data([1,packet[1]]))}
             else if packet[0] == 1,let start = probes.removeValue(forKey:packet[1]),
-                    start.duration(to:.now) < .milliseconds(1250) {
+                    start.duration(to:.now) < RelayDeadlines(rtt:smoothedRTT).probe {
                 let d = start.duration(to:.now).components
                 let rtt = Double(d.seconds) + Double(d.attoseconds) / 1e18
                 score.sample(rtt)
                 smoothedRTT = (smoothedRTT ?? rtt) * 0.8 + rtt * 0.2
                 lastReply = .now
                 proven = true
-                retryCount = 0
                 good += 1
-                if good >= 4 && !usable {usable = true; changed?()}
+                if good >= (retryCount == 0 ? 4 : 2) && !usable {usable = true; changed?()}
                 else if good % 5 == 0 {changed?()}
+                if usable {retryCount = 0}
             }
         } else if let sealed = fragments.accept(packet) { received?(sealed) }
     }
